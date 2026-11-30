@@ -1,0 +1,222 @@
+name: ShenYu Rewrite Admin and Gateway comparison
+on:
+  push:
+    branches: [ci-test/shenyu-rewrite-admin-20261130]
+permissions:
+  contents: read
+jobs:
+  admin-gateway:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: baseline
+            sha: ea93a352d29fd217618ec431455c513c1b7ea515
+          - version: candidate
+            sha: 6bd776045b3ff99d90f5f125c2510aefacb30889
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.sha }}
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build exact revision and application images
+        env:
+          TEST_SHA: ${{ matrix.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$TEST_SHA"
+          bash .github/scripts/ensure-maven-wrapper.sh
+          bash .github/scripts/maven-with-retry.sh ./mvnw -B -ntp -T 1C clean install -Prelease,docker -Dmaven.javadoc.skip=true -Dmaven.test.skip=true
+          docker image inspect apache/shenyu-admin:latest apache/shenyu-bootstrap:latest --format '{{.Id}}'
+      - name: Run Rewrite and Admin validation tests on the candidate
+        if: matrix.version == 'candidate'
+        run: |
+          bash .github/scripts/maven-with-retry.sh ./mvnw -B -ntp -pl shenyu-admin,shenyu-plugin/shenyu-plugin-rewrite -am -Dtest='Rewrite*Test,PathMatchUtilsTest' -Dsurefire.failIfNoSpecifiedTests=false test
+      - name: Exercise Rewrite rules written through Admin
+        env:
+          TEST_VERSION: ${{ matrix.version }}
+        run: |
+          mkdir -p verification
+          SYNC_TOKEN="$(openssl rand -hex 32)"
+          JWT_KEY="$(openssl rand -hex 32)"
+          echo "::add-mask::$SYNC_TOKEN"
+          echo "::add-mask::$JWT_KEY"
+          docker run -d --name probe-admin --network host -e SPRING_PROFILES_ACTIVE=h2 -e 'ADMIN_JVM=-Xmx1g -Xms256m' \
+            -e "SHENYU_SYNC_WEBSOCKET_TOKEN=$SYNC_TOKEN" -e "shenyu.jwt.secretKey=$JWT_KEY" \
+            -e shenyu.database.init_script=sql-script/h2/schema.sql apache/shenyu-admin:latest --server.address=127.0.0.1
+          wait_healthy() {
+            for i in {1..90}; do
+              if curl -fsS "http://127.0.0.1:$1/actuator/health" 2>/dev/null | grep -q '"status":"UP"'; then return; fi
+              sleep 2
+            done
+            return 1
+          }
+          wait_healthy 9095
+          docker run -d --name probe-gateway --network host -e 'BOOT_JVM=-Xmx1g -Xms256m' \
+            -e "SHENYU_SYNC_WEBSOCKET_TOKEN=$SYNC_TOKEN" -e shenyu.sync.websocket.urls=ws://localhost:9095/websocket \
+            apache/shenyu-bootstrap:latest --server.address=127.0.0.1
+          wait_healthy 9195
+          cat > verification/probe.py <<'PYTHON'
+          """Local loopback verification for a disposable ShenYu Admin and Gateway."""
+          import http.client
+          from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+          import json
+          import sys
+          import threading
+          import time
+          import urllib.error
+          import urllib.request
+          from urllib.parse import urlencode
+          
+          NS = "649330b6-c2d7-4edc-be8e-8a54df9eb385"
+          PREFIX = "/orders"
+          token = ""
+          requests = []
+          
+          
+          class Origin(BaseHTTPRequestHandler):
+              def do_GET(self):
+                  requests.append(self.path)
+                  self.send_response(200 if self.path in ("/items/1234", "/items/$1234") else 404)
+                  self.send_header("Content-Type", "text/plain")
+                  self.end_headers()
+                  self.wfile.write(self.path.encode("ascii"))
+          
+          
+          def admin(method, path, body=None, result="admin"):
+              headers = {"Content-Type": "application/json"}
+              if token and result != "register":
+                  headers["X-Access-Token"] = token
+              req = urllib.request.Request("http://127.0.0.1:9095" + path, method=method,
+                                           headers=headers, data=None if body is None else json.dumps(body).encode())
+              try:
+                  with urllib.request.urlopen(req, timeout=12) as res:
+                      raw = res.read().decode()
+              except urllib.error.HTTPError as exc:
+                  raise AssertionError((method, path, exc.code, exc.read().decode())) from exc
+              if result == "reject":
+                  payload = json.loads(raw)
+                  assert payload["code"] != 200 and "missing" in str(payload), payload
+                  return
+              if result == "admin":
+                  payload = json.loads(raw)
+                  assert payload["code"] == 200, (method, path, payload)
+                  return payload.get("data")
+              assert raw.strip('"').lower() == "success", (method, path, raw)
+          
+          
+          def send(path):
+              conn = http.client.HTTPConnection("127.0.0.1", 9195, timeout=6)
+              try:
+                  conn.request("GET", path)
+                  res = conn.getresponse()
+                  return res.status, res.read().decode()
+              finally:
+                  conn.close()
+          
+          
+          def wait_for(path, expected):
+              for _ in range(25):
+                  try:
+                      value = send(path)
+                      if value == expected:
+                          return
+                      print("waiting for Admin sync:", path, value, flush=True)
+                  except OSError as error:
+                      print("waiting for Gateway:", error, flush=True)
+                  time.sleep(1)
+              raise AssertionError((path, expected))
+          
+          
+          def main(version):
+              global token
+              server = ThreadingHTTPServer(("127.0.0.1", 18054), Origin)
+              threading.Thread(target=server.serve_forever, daemon=True).start()
+              try:
+                  token = admin("POST", "/platform/login", {"userName": "admin", "password": "123456"})["token"]
+                  registry = {"contextPath": PREFIX, "appName": "rewrite-fixture", "rpcType": "http",
+                              "host": "127.0.0.1", "port": 18054}
+                  admin("POST", "/shenyu-client/register-metadata", dict(
+                      registry, path=PREFIX + "/**", pathDesc="Rewrite fixture", enabled=True,
+                      serviceName="RewriteFixture", methodName="get", ruleName="rewrite-fixture",
+                      parameterTypes="", rpcExt="{}", pluginNames=["divide"], registerMetaData=False,
+                      timeMillis=int(time.time()*1000), addPrefixed=False), result="register")
+                  admin("POST", "/shenyu-client/register-uri", dict(registry, protocol="http://"), result="register")
+                  wait_for(PREFIX + "/1234", (404, PREFIX + "/1234"))
+                  cond = {"paramType": "uri", "paramName": "/", "paramValue": PREFIX + "/**", "operator": "match"}
+                  common = {"enabled": True, "logged": False, "sort": 1, "matchRestful": False,
+                            "matchMode": 0, "namespaceId": NS}
+                  admin("PUT", "/namespace-plugin/1801816010882822167", {
+                      "pluginId": "3", "name": "rewrite", "enabled": True, "sort": 90, "namespaceId": NS})
+                  selector = admin("POST", "/selector", dict(common, name="rewrite-fixture", pluginId="3",
+                                                             type=1, continued=True, selectorConditions=[cond], handle="{}"))
+                  assert isinstance(selector, str) and selector
+          
+                  runs = [
+                      ("numbered", r"^/orders/([0-9]{4})$", "/items/$1", (200, "/items/1234")),
+                      ("bounded named", r"^/orders/(?<id>[0-9]{4})$", "/items/${id}", (404, "/orders/1234") if version == "baseline" else (200, "/items/1234")),
+                      ("legacy template", "/orders/{id}", "/items/{id}", (200, "/items/1234")),
+                      ("legacy dollar", "/orders/{id}", "/items/${id}", (200, "/items/$1234")),
+                  ]
+                  rule_id = None
+                  for name, regex, replacement, expected in runs:
+                      body = dict(common, name="rewrite-fixture", selectorId=selector,
+                                  ruleConditions=[cond], handle=json.dumps({"regex": regex, "replace": replacement}))
+                      if rule_id is None:
+                          assert admin("POST", "/rule", body) == 1
+                          query = urlencode({"selectorId": selector, "namespaceId": NS, "currentPage": 1, "pageSize": 10})
+                          rows = admin("GET", "/rule?" + query)["dataList"]
+                          assert len(rows) == 1, rows
+                          rule_id = rows[0]["id"]
+                      else:
+                          admin("PUT", "/rule/" + rule_id, body)
+                      persisted = admin("GET", "/rule/" + rule_id)
+                      saved = json.loads(persisted["handle"])
+                      assert saved["regex"] == regex and saved["replace"] == replacement, saved
+                      admin("POST", "/namespace-plugin/syncPluginAll", {"namespaceId": NS})
+                      # The Admin websocket broadcasts asynchronously. Confirm independently that the last
+                      # two checks reached the fixture and matched after waiting briefly for propagation.
+                      time.sleep(2)
+                      before = len(requests)
+                      actual = send("/orders/1234")
+                      assert actual == expected and requests[before:] == [expected[1]], (name, actual, expected)
+                      print(f"{name}: {actual[0]} {actual[1]}", flush=True)
+                      if name == "bounded named":
+                          assert send("/orders/123") == (404, "/orders/123")
+                          print("bounded nonmatch: 404 /orders/123", flush=True)
+                  if version == "candidate":
+                      rejected = dict(body, handle=json.dumps(
+                          {"regex": r"(?x)^/orders/(?<id>[0-9]{4})$ # order id", "replace": "/items/${missing}"}))
+                      admin("PUT", "/rule/" + rule_id, rejected, result="reject")
+                      assert json.loads(admin("GET", "/rule/" + rule_id)["handle"]) == saved
+                      print("invalid named replacement rejected; previous rule remained stored", flush=True)
+              finally:
+                  server.shutdown()
+                  server.server_close()
+          
+          
+          if __name__ == "__main__":
+              assert len(sys.argv) == 2 and sys.argv[1] in ("baseline", "candidate")
+              main(sys.argv[1])
+          PYTHON
+          set -o pipefail
+          python3 -u verification/probe.py "$TEST_VERSION" | tee verification/result.log
+      - name: Retain application logs
+        if: always()
+        run: |
+          mkdir -p verification
+          docker logs probe-admin > verification/admin.log 2>&1 || true
+          docker logs probe-gateway > verification/gateway.log 2>&1 || true
+          docker rm -f probe-admin probe-gateway >/dev/null 2>&1 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: admin-gateway-${{ matrix.version }}
+          path: verification/*.log
+          retention-days: 3
