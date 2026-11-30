@@ -1,0 +1,82 @@
+name: Temporary ShenYu 6054 verification
+on:
+  push:
+    branches: [ci-test/shenyu-6054-20261130]
+permissions:
+  contents: read
+jobs:
+  logging-jdk17:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 5d71f2650c437eb6907c4a815cd4bf75b607522b
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Test affected logging modules
+        run: |
+          test "$(git rev-parse HEAD)" = "5d71f2650c437eb6907c4a815cd4bf75b607522b"
+          java -version
+          bash .github/scripts/ensure-maven-wrapper.sh
+          bash .github/scripts/maven-with-retry.sh ./mvnw -B -ntp -T 1C -pl :shenyu-plugin-logging-common,:shenyu-plugin-logging-console -am test -Prelease -DskipRemoteResources=true -Djacoco.skip=true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logging-jdk17-reports
+          path: shenyu-plugin/shenyu-plugin-logging/**/target/surefire-reports/TEST-*.xml
+          retention-days: 5
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [http, logging-rocketmq]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 5d71f2650c437eb6907c4a815cd4bf75b607522b
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build candidate and Docker images
+        run: |
+          test "$(git rev-parse HEAD)" = "5d71f2650c437eb6907c4a815cd4bf75b607522b"
+          java -version
+          docker compose version
+          bash .github/scripts/ensure-maven-wrapper.sh
+          bash .github/scripts/maven-with-retry.sh ./mvnw -B -ntp -T 1C clean install -Prelease,docker -Dmaven.javadoc.skip=true -Dmaven.test.skip=true
+      - name: Run HTTP integration suite
+        if: matrix.suite == 'http'
+        run: |
+          case_dir=shenyu-integrated-test-http
+          projects=$(python3 .github/scripts/resolve-example-projects.py "$case_dir")
+          if [[ -n "$projects" ]]; then
+            bash .github/scripts/maven-with-retry.sh ./mvnw -B -T 1C clean install -Pexample -Dmaven.javadoc.skip=true -Dmaven.test.skip=true -pl "$projects" -am -f shenyu-examples/pom.xml
+          fi
+          bash .github/scripts/maven-with-retry.sh ./mvnw -B -ntp -T 1C clean install -Pit -Dmaven.test.skip=true -pl ":$case_dir" -am -f shenyu-integrated-test/pom.xml
+          docker image inspect "apache/$case_dir:latest" --format '{{.Id}}'
+          flags=(-d)
+          if [[ -z "$projects" ]]; then flags+=(--build --wait --wait-timeout 180); fi
+          docker compose -f "shenyu-integrated-test/$case_dir/docker-compose.yml" up "${flags[@]}"
+          bash "shenyu-integrated-test/$case_dir/script/healthcheck.sh"
+          bash .github/scripts/maven-with-retry.sh ./mvnw -B -ntp -T 1C test -Pit -DfailIfNoTests=true -f "shenyu-integrated-test/$case_dir/pom.xml"
+      - name: Run logging RocketMQ E2E
+        if: matrix.suite == 'logging-rocketmq'
+        run: bash shenyu-e2e/shenyu-e2e-case/shenyu-e2e-case-logging-rocketmq/compose/script/e2e-logging-rocketmq-compose.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: docker-${{ matrix.suite }}-reports
+          path: |
+            shenyu-integrated-test/**/target/surefire-reports/TEST-*.xml
+            shenyu-e2e/**/target/surefire-reports/TEST-*.xml
+          retention-days: 5
