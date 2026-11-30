@@ -1,0 +1,228 @@
+name: ShenYu 6054 Admin gateway comparison
+on:
+  push:
+    branches: [ci-test/shenyu-6054-admin-20261130]
+permissions:
+  contents: read
+jobs:
+  admin-gateway:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: baseline
+            sha: ea93a352d29fd217618ec431455c513c1b7ea515
+            entries: 0
+          - version: candidate
+            sha: 5d71f2650c437eb6907c4a815cd4bf75b607522b
+            entries: 1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.sha }}
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build exact revision and application images
+        env:
+          TEST_SHA: ${{ matrix.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$TEST_SHA"
+          bash .github/scripts/ensure-maven-wrapper.sh
+          bash .github/scripts/maven-with-retry.sh ./mvnw -B -ntp -T 1C clean install -Prelease,docker -Dmaven.javadoc.skip=true -Dmaven.test.skip=true
+          docker image inspect apache/shenyu-admin:latest apache/shenyu-bootstrap:latest --format '{{.Id}}'
+      - name: Exercise Admin configured AI Proxy over HTTP
+        env:
+          EXPECTED_ENTRIES: ${{ matrix.entries }}
+        run: |
+          mkdir -p verification
+          SYNC_TOKEN="$(openssl rand -hex 32)"
+          JWT_KEY="$(openssl rand -hex 32)"
+          echo "::add-mask::$SYNC_TOKEN"
+          echo "::add-mask::$JWT_KEY"
+          docker run -d --name probe-admin --network host -e SPRING_PROFILES_ACTIVE=h2 -e 'ADMIN_JVM=-Xmx1g -Xms256m' \
+            -e "SHENYU_SYNC_WEBSOCKET_TOKEN=$SYNC_TOKEN" -e "shenyu.jwt.secretKey=$JWT_KEY" \
+            -e shenyu.database.init_script=sql-script/h2/schema.sql apache/shenyu-admin:latest --server.address=127.0.0.1
+          wait_healthy() {
+            for i in {1..90}; do
+              if curl -fsS "http://127.0.0.1:$1/actuator/health" 2>/dev/null | grep -q '"status":"UP"'; then return; fi
+              sleep 2
+            done
+            return 1
+          }
+          wait_healthy 9095
+          docker run -d --name probe-gateway --network host -e 'BOOT_JVM=-Xmx1g -Xms256m' \
+            -e "SHENYU_SYNC_WEBSOCKET_TOKEN=$SYNC_TOKEN" -e shenyu.sync.websocket.urls=ws://localhost:9095/websocket \
+            apache/shenyu-bootstrap:latest --server.address=127.0.0.1
+          wait_healthy 9195
+          cat > verification/probe.py <<'PYTHON'
+          import http.client
+          from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+          import json
+          import re
+          import subprocess
+          import sys
+          import threading
+          import time
+          import urllib.request
+          
+          NS = "649330b6-c2d7-4edc-be8e-8a54df9eb385"
+          PATH = "/fixture-6054/chat"
+          REQUEST_BODY = "fixture-private-prompt"
+          RESPONSE_BODY = "fixture-model-reply"
+          FIRST = b'data: {"choices":[{"delta":{"content":"fixture-model-reply"}}]}\n\n'
+          LAST = b"data: [DONE]\n\n"
+          release = threading.Event()
+          requests = []
+          fixture_faults = []
+          token = None
+          
+          
+          class Model(BaseHTTPRequestHandler):
+              def do_POST(self):
+                  request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                  if self.path != "/v1/chat/completions" or REQUEST_BODY not in json.dumps(request):
+                      fixture_faults.append((self.path, request))
+                      self.send_error(400)
+                      return
+                  streamed = request.get("stream", False)
+                  requests.append(streamed)
+                  self.send_response(200)
+                  if streamed:
+                      self.send_header("Content-Type", "text/event-stream")
+                      self.end_headers()
+                      self.wfile.write(FIRST)
+                      self.wfile.flush()
+                      if not release.wait(15):
+                          fixture_faults.append("model released by timeout, not client")
+                      self.wfile.write(LAST)
+                      self.wfile.flush()
+                  else:
+                      data = json.dumps({"choices": [{"message": {"content": RESPONSE_BODY}}]}).encode()
+                      self.send_header("Content-Type", "application/json")
+                      self.send_header("Content-Length", str(len(data)))
+                      self.end_headers()
+                      self.wfile.write(data)
+          
+          
+          def admin(method, path, body=None):
+              headers = {"Content-Type": "application/json"}
+              if token:
+                  headers["X-Access-Token"] = token
+              request = urllib.request.Request("http://127.0.0.1:9095" + path, method=method,
+                                               data=None if body is None else json.dumps(body).encode(), headers=headers)
+              with urllib.request.urlopen(request, timeout=15) as result:
+                  payload = json.load(result)
+              assert payload["code"] == 200, (method, path, payload.get("code"), payload.get("message"))
+              return payload.get("data")
+          
+          
+          def configure():
+              global token
+              token = admin("POST", "/platform/login", {"userName": "admin", "password": "123456"})["token"]
+              ai = {"provider": "OpenAI", "baseUrl": "http://127.0.0.1:18054/v1/chat/completions",
+                    "model": "gpt-4o-mini", "apiKey": "fixture-key-not-a-credential", "protocol": "openai-chat"}
+              condition = {"paramType": "uri", "paramName": "/", "paramValue": PATH, "operator": "="}
+              for plugin, item, sort, name, config in [
+                  ("18", "1801816010882822154", 160, "loggingConsole", {}),
+                  ("50", "1801816010882822187", 199, "aiProxy", ai),
+              ]:
+                  common = {"name": name + "-6054", "enabled": True, "logged": False, "sort": 0,
+                            "matchRestful": False, "matchMode": 0, "namespaceId": NS}
+                  admin("PUT", "/namespace-plugin/" + item, {"pluginId": plugin, "name": name,
+                        "enabled": True, "sort": sort, "namespaceId": NS, "config": json.dumps(config)})
+                  selector = admin("POST", "/selector", dict(common, pluginId=plugin, type=1, continued=True,
+                                                             selectorConditions=[condition], handle=json.dumps(config)))
+                  assert isinstance(selector, str) and selector, (name, selector)
+                  admin("POST", "/rule", dict(common, selectorId=selector, ruleConditions=[condition], handle="{}"))
+                  print("Admin saved enabled selector and rule for", name, flush=True)
+              admin("POST", "/namespace-plugin/syncPluginAll", {"namespaceId": NS})
+          
+          
+          def request(mode):
+              conn = http.client.HTTPConnection("127.0.0.1", 9195, timeout=9)
+              conn.request("POST", PATH + "?case=" + mode, json.dumps({"model": "gpt-4o-mini",
+                           "messages": [{"role": "user", "content": REQUEST_BODY}], "stream": mode == "sse"}),
+                           {"Content-Type": "application/json", "Authorization": "Bearer fixture-not-a-secret",
+                            "Accept": "text/event-stream" if mode == "sse" else "application/json"})
+              res = conn.getresponse()
+              if res.status != 200:
+                  raise AssertionError((mode, res.status, res.read(1000)))
+              return conn, res
+          
+          
+          def log_entries(case):
+              result = subprocess.run(["docker", "logs", "probe-gateway"], capture_output=True, text=True, check=True)
+              pattern = r"^Request Uri: .*" + re.escape(PATH) + r"\?case=" + case + r"\r?$"
+              return list(re.finditer(pattern, result.stdout + result.stderr, re.M)), result.stdout + result.stderr
+          
+          
+          def main():
+              expected = int(sys.argv[1])
+              model = ThreadingHTTPServer(("127.0.0.1", 18054), Model)
+              threading.Thread(target=model.serve_forever, daemon=True).start()
+              configure()
+              # Wait for actual route sync using a dedicated case to keep measured counts clean.
+              for _ in range(25):
+                  try:
+                      conn, res = request("ready")
+                      assert RESPONSE_BODY in res.read().decode()
+                      conn.close()
+                      break
+                  except (AssertionError, OSError) as exc:
+                      print("Waiting for route sync:", str(exc)[:260], flush=True)
+                      time.sleep(2)
+              else:
+                  raise AssertionError("Route did not synchronize through Admin")
+              assert not fixture_faults
+              start_count = len(requests)
+              conn, res = request("json")
+              assert res.getheader("Content-Type").startswith("application/json")
+              assert RESPONSE_BODY in res.read().decode()
+              conn.close()
+              try:
+                  conn, res = request("sse")
+                  assert res.getheader("Content-Type").startswith("text/event-stream")
+                  assert res.read(len(FIRST)) == FIRST
+                  assert not release.is_set() and not fixture_faults
+                  print("SSE first event received while fixture still held the terminal event", flush=True)
+                  release.set()
+                  assert res.read() == LAST
+                  conn.close()
+              finally:
+                  release.set()
+              assert requests[start_count:] == [False, True], requests[start_count:]
+              assert not fixture_faults, fixture_faults
+              time.sleep(2)
+              for case in ("json", "sse"):
+                  entries, logs = log_entries(case)
+                  print(f"{case}: {len(entries)} console access log entries (expected {expected})", flush=True)
+                  assert len(entries) == expected, (case, len(entries), expected)
+                  for entry in entries:
+                      block = logs[entry.end():].split("Request Uri: ", 1)[0]
+                      assert "Response Code: 200" in block, case
+                  assert REQUEST_BODY not in logs and "Bearer fixture-not-a-secret" not in logs, "sensitive fixture marker logged"
+          
+          
+          if __name__ == "__main__":
+              main()
+          PYTHON
+          python3 -u verification/probe.py "$EXPECTED_ENTRIES" | tee verification/result.log
+      - name: Retain application logs
+        if: always()
+        run: |
+          mkdir -p verification
+          docker logs probe-admin > verification/admin.log 2>&1 || true
+          docker logs probe-gateway > verification/gateway.log 2>&1 || true
+          docker rm -f probe-admin probe-gateway >/dev/null 2>&1 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: admin-gateway-${{ matrix.version }}
+          path: verification/*.log
+          retention-days: 3
