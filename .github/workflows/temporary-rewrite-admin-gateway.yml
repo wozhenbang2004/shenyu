@@ -15,17 +15,25 @@ jobs:
           - version: baseline
             sha: ea93a352d29fd217618ec431455c513c1b7ea515
           - version: candidate
-            sha: e8d9f47b2ef8a3ad403405851d188c5434a32420
+            sha: 113daf743321b27a120e4a144b6848ed9e4b5dbf
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ matrix.sha }}
           submodules: true
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+      - name: Run upstream added-line Checkstyle
+        if: matrix.version == 'candidate'
+        run: |
+          checkstyle="$RUNNER_TEMP/checkstyle-9.3-all.jar"
+          curl -fsSL --retry 3 --retry-delay 5 -o "$checkstyle" "https://github.com/checkstyle/checkstyle/releases/download/checkstyle-9.3/checkstyle-9.3-all.jar"
+          echo "02ad3307e46059a7c4f8af6c5f61f477bc5fd910e56afb145c45904c95d213ac  $checkstyle" | sha256sum --check --strict
+          python3 -B .github/scripts/check-new-code-quality.py --base ea93a352d29fd217618ec431455c513c1b7ea515 --checkstyle-jar "$checkstyle" --java "$JAVA_HOME/bin/java" --mode enforce
       - name: Build exact revision and application images
         env:
           TEST_SHA: ${{ matrix.sha }}
