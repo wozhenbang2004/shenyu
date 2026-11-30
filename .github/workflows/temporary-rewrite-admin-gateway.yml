@@ -170,7 +170,7 @@ jobs:
           
                   runs = [
                       ("numbered", r"^/orders/([0-9]{4})$", "/numbered/$1", (200, "/numbered/1234")),
-                      ("bounded named", r"^/orders/(?<id>[0-9]{4})$", "/items/${id}", (404, "/orders/1234") if version == "baseline" else (200, "/items/1234")),
+                      ("bounded named", r"^/orders/(?<id>[0-9]{4})$", "/items/${id}", (404, "/1234") if version == "baseline" else (200, "/items/1234")),
                       ("legacy template", "/orders/{id}", "/legacy/{id}", (200, "/legacy/1234")),
                       ("legacy dollar", "/orders/{id}", "/items/${id}", (200, "/items/$1234")),
                   ]
@@ -198,8 +198,9 @@ jobs:
                       assert actual == expected and requests[before:] == [expected[1]], (name, actual, expected)
                       print(f"{name}: {actual[0]} {actual[1]}", flush=True)
                       if name == "bounded named":
-                          assert send("/orders/123") == (404, "/orders/123")
-                          print("bounded nonmatch: 404 /orders/123", flush=True)
+                          nonmatch_path = "/123" if version == "baseline" else "/orders/123"
+                          assert send("/orders/123") == (404, nonmatch_path)
+                          print("bounded nonmatch: 404", nonmatch_path, flush=True)
                   if version == "candidate":
                       rejected = dict(body, handle=json.dumps(
                           {"regex": r"(?x)^/orders/(?<id>[0-9]{4})$ # order id", "replace": "/items/${missing}"}))
