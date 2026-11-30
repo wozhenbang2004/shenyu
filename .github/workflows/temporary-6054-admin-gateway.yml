@@ -132,7 +132,7 @@ jobs:
                   ("18", "1801816010882822154", 160, "loggingConsole", {}),
                   ("50", "1801816010882822187", 199, "aiProxy", ai),
               ]:
-                  common = {"name": name + "-6054", "enabled": True, "logged": False, "sort": 0,
+                  common = {"name": name + "-6054", "enabled": True, "logged": False, "sort": 1,
                             "matchRestful": False, "matchMode": 0, "namespaceId": NS}
                   admin("PUT", "/namespace-plugin/" + item, {"pluginId": plugin, "name": name,
                         "enabled": True, "sort": sort, "namespaceId": NS, "config": json.dumps(config)})
@@ -212,6 +212,7 @@ jobs:
           if __name__ == "__main__":
               main()
           PYTHON
+          set -o pipefail
           python3 -u verification/probe.py "$EXPECTED_ENTRIES" | tee verification/result.log
       - name: Retain application logs
         if: always()
