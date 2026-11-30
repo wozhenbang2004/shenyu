@@ -15,7 +15,7 @@ jobs:
           - version: baseline
             sha: ea93a352d29fd217618ec431455c513c1b7ea515
           - version: candidate
-            sha: 6bd776045b3ff99d90f5f125c2510aefacb30889
+            sha: e8d9f47b2ef8a3ad403405851d188c5434a32420
     steps:
       - uses: actions/checkout@v4
         with:
@@ -198,9 +198,10 @@ jobs:
                       assert actual == expected and requests[before:] == [expected[1]], (name, actual, expected)
                       print(f"{name}: {actual[0]} {actual[1]}", flush=True)
                       if name == "bounded named":
-                          nonmatch_path = "/123" if version == "baseline" else "/orders/123"
-                          assert send("/orders/123") == (404, nonmatch_path)
-                          print("bounded nonmatch: 404", nonmatch_path, flush=True)
+                          before = len(requests)
+                          actual = send("/orders/123")
+                          assert actual == (404, "/123") and requests[before:] == ["/123"], (version, actual, requests[before:])
+                          print("bounded nonmatch:", *actual, flush=True)
                   if version == "candidate":
                       rejected = dict(body, handle=json.dumps(
                           {"regex": r"(?x)^/orders/(?<id>[0-9]{4})$ # order id", "replace": "/items/${missing}"}))
