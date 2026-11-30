@@ -91,7 +91,7 @@ jobs:
           
           def admin(method, path, body=None, result="admin"):
               headers = {"Content-Type": "application/json"}
-              if token and result != "register":
+              if token:
                   headers["X-Access-Token"] = token
               req = urllib.request.Request("http://127.0.0.1:9095" + path, method=method,
                                            headers=headers, data=None if body is None else json.dumps(body).encode())
@@ -141,13 +141,23 @@ jobs:
               try:
                   token = admin("POST", "/platform/login", {"userName": "admin", "password": "123456"})["token"]
                   registry = {"contextPath": PREFIX, "appName": "rewrite-fixture", "rpcType": "http",
-                              "host": "127.0.0.1", "port": 18054}
+                              "host": "127.0.0.1", "port": 18054, "namespaceId": NS}
                   admin("POST", "/shenyu-client/register-metadata", dict(
                       registry, path=PREFIX + "/**", pathDesc="Rewrite fixture", enabled=True,
                       serviceName="RewriteFixture", methodName="get", ruleName="rewrite-fixture",
-                      parameterTypes="", rpcExt="{}", pluginNames=["divide"], registerMetaData=False,
+                      parameterTypes="", rpcExt="{}", pluginNames=[], registerMetaData=False,
                       timeMillis=int(time.time()*1000), addPrefixed=False), result="register")
-                  admin("POST", "/shenyu-client/register-uri", dict(registry, protocol="http://"), result="register")
+                  divide = next(p for p in admin("GET", "/namespace-plugin/all/" + NS) if p["name"] == "divide")
+                  query = urlencode({"name": PREFIX, "pluginId": divide["id"], "namespaceId": NS,
+                                     "currentPage": 1, "pageSize": 10})
+                  for _ in range(100):
+                      selected = admin("GET", "/selector?" + query)
+                      if selected.get("dataList", selected.get("list", [])):
+                          break
+                      time.sleep(0.2)
+                  else:
+                      raise AssertionError("HTTP registration did not create the Divide selector")
+                  admin("POST", "/shenyu-client/register-uri", dict(registry, protocol="http://", eventType="REGISTER"), result="register")
                   wait_for(PREFIX + "/1234", (404, PREFIX + "/1234"))
                   cond = {"paramType": "uri", "paramName": "/", "paramValue": PREFIX + "/**", "operator": "match"}
                   common = {"enabled": True, "logged": False, "sort": 1, "matchRestful": False,
