@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.plugin.metrics.prometheus;
 
+import io.prometheus.client.Collector;
 import io.prometheus.client.CollectorRegistry;
 import io.prometheus.client.exporter.HTTPServer;
 import io.prometheus.client.hotspot.DefaultExports;
@@ -32,7 +33,8 @@ import org.slf4j.LoggerFactory;
 import javax.management.MalformedObjectNameException;
 import java.io.IOException;
 import java.net.InetSocketAddress;
-import java.util.Optional;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -42,6 +44,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class PrometheusMetricsService implements MetricsService {
 
     private static final Logger LOG = LoggerFactory.getLogger(PrometheusMetricsService.class);
+
+    private final List<Collector> exporterCollectors = new ArrayList<>();
 
     private HTTPServer server;
     
@@ -54,11 +58,13 @@ public final class PrometheusMetricsService implements MetricsService {
     
     @Override
     public void stop() {
-        Optional.ofNullable(server).ifPresent(server -> {
+        if (server != null) {
             server.close();
-            registered.set(false);
-            CollectorRegistry.defaultRegistry.clear();
-        });
+            server = null;
+        }
+        exporterCollectors.forEach(CollectorRegistry.defaultRegistry::unregister);
+        exporterCollectors.clear();
+        registered.set(false);
     }
 
     /**
@@ -101,9 +107,9 @@ public final class PrometheusMetricsService implements MetricsService {
         if (!registered.compareAndSet(false, true)) {
             return;
         }
-        new LoggingQueueMetricsCollector().register();
-        new AgentCatalogMetricsCollector().register();
-        new AgentAdmissionMetricsCollector().register();
+        registerCollector(new LoggingQueueMetricsCollector());
+        registerCollector(new AgentCatalogMetricsCollector());
+        registerCollector(new AgentAdmissionMetricsCollector());
         String jvmEnabled = String.valueOf(config.getProps().getProperty("jvm_enabled"));
         if (StringUtils.isNotEmpty(jvmEnabled)) {
             boolean enabled = Boolean.parseBoolean(jvmEnabled);
@@ -114,11 +120,16 @@ public final class PrometheusMetricsService implements MetricsService {
         try {
             String jmxConfig = config.getJmxConfig();
             if (!"null".equals(jmxConfig) && StringUtils.isNotEmpty(jmxConfig)) {
-                new JmxCollector(jmxConfig).register();
+                registerCollector(new JmxCollector(jmxConfig));
             }
         } catch (MalformedObjectNameException e) {
             LOG.error("init jmx collector error", e);
         }
+    }
+    
+    private void registerCollector(final Collector collector) {
+        CollectorRegistry.defaultRegistry.register(collector);
+        exporterCollectors.add(collector);
     }
 }
 
