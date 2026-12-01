@@ -15,7 +15,7 @@ jobs:
           - version: baseline
             sha: 01713e3b2f6fab736ef1a3ab7581df319171227c
           - version: candidate
-            sha: 30c794124c13dce6142a8352a63d317d6a4c45d3
+            sha: 3a9fc12c1e626fde97f652b1b03eed22ecf1c49e
     steps:
       - uses: actions/checkout@v4
         with:
@@ -42,7 +42,7 @@ jobs:
       - name: Confirm the same regression test fails on the original code
         if: matrix.version == 'baseline'
         run: |
-          git show 30c794124c13dce6142a8352a63d317d6a4c45d3:shenyu-plugin/shenyu-plugin-metrics/src/test/java/org/apache/shenyu/plugin/metrics/prometheus/PrometheusMetricsServiceTest.java > shenyu-plugin/shenyu-plugin-metrics/src/test/java/org/apache/shenyu/plugin/metrics/prometheus/PrometheusMetricsServiceTest.java
+          git show 3a9fc12c1e626fde97f652b1b03eed22ecf1c49e:shenyu-plugin/shenyu-plugin-metrics/src/test/java/org/apache/shenyu/plugin/metrics/prometheus/PrometheusMetricsServiceTest.java > shenyu-plugin/shenyu-plugin-metrics/src/test/java/org/apache/shenyu/plugin/metrics/prometheus/PrometheusMetricsServiceTest.java
           if bash .github/scripts/maven-with-retry.sh ./mvnw -B -ntp -pl shenyu-plugin/shenyu-plugin-metrics -am -Dtest='PrometheusMetricsServiceTest#testRestartPreservesSharedCollectors' -Dsurefire.failIfNoSpecifiedTests=false test > "$RUNNER_TEMP/baseline.log" 2>&1; then
             cat "$RUNNER_TEMP/baseline.log"
             echo "Expected the original code to fail the restart test."
