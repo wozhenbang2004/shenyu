@@ -1,7 +1,7 @@
-name: ShenYu Rewrite Admin and Gateway comparison
+name: ShenYu Rewrite mode follow-up comparison
 on:
   push:
-    branches: [ci-test/shenyu-rewrite-admin-20261130]
+    branches: [ci-test/shenyu-8798-mode-verification-20261201]
 permissions:
   contents: read
 jobs:
@@ -13,9 +13,9 @@ jobs:
       matrix:
         include:
           - version: baseline
-            sha: ea93a352d29fd217618ec431455c513c1b7ea515
-          - version: candidate
             sha: 113daf743321b27a120e4a144b6848ed9e4b5dbf
+          - version: candidate
+            sha: 0fa9900eea7415ae3bbb9bcb302424ba8dcbd2a2
     steps:
       - uses: actions/checkout@v4
         with:
@@ -178,7 +178,8 @@ jobs:
           
                   runs = [
                       ("numbered", r"^/orders/([0-9]{4})$", "/numbered/$1", (200, "/numbered/1234")),
-                      ("bounded named", r"^/orders/(?<id>[0-9]{4})$", "/items/${id}", (404, "/1234") if version == "baseline" else (200, "/items/1234")),
+                      ("ordinary named", r"^/orders/(?<id>[0-9]+)$", "/items/${id}", (200, "/items/1234")),
+                      ("bounded named", r"^/orders/(?<id>[0-9]{4})$", "/items/${id}", (200, "/items/1234")),
                       ("legacy template", "/orders/{id}", "/legacy/{id}", (200, "/legacy/1234")),
                       ("legacy dollar", "/orders/{id}", "/items/${id}", (200, "/items/$1234")),
                   ]
@@ -205,17 +206,21 @@ jobs:
                       actual = send("/orders/1234")
                       assert actual == expected and requests[before:] == [expected[1]], (name, actual, expected)
                       print(f"{name}: {actual[0]} {actual[1]}", flush=True)
+                      if name == "ordinary named":
+                          before = len(requests)
+                          actual = send("/orders/abc")
+                          assert actual == (404, "/orders/abc") and requests[before:] == ["/orders/abc"], (version, actual, requests[before:])
+                          print("ordinary nonmatch:", *actual, flush=True)
                       if name == "bounded named":
                           before = len(requests)
                           actual = send("/orders/123")
                           assert actual == (404, "/123") and requests[before:] == ["/123"], (version, actual, requests[before:])
                           print("bounded nonmatch:", *actual, flush=True)
-                  if version == "candidate":
-                      rejected = dict(body, handle=json.dumps(
-                          {"regex": r"(?x)^/orders/(?<id>[0-9]{4})$ # order id", "replace": "/items/${missing}"}))
-                      admin("PUT", "/rule/" + rule_id, rejected, result="reject")
-                      assert json.loads(admin("GET", "/rule/" + rule_id)["handle"]) == saved
-                      print("invalid named replacement rejected; previous rule remained stored", flush=True)
+                  rejected = dict(body, handle=json.dumps(
+                      {"regex": r"(?x)^/orders/(?<id>[0-9]{4})$ # order id", "replace": "/items/${missing}"}))
+                  admin("PUT", "/rule/" + rule_id, rejected, result="reject")
+                  assert json.loads(admin("GET", "/rule/" + rule_id)["handle"]) == saved
+                  print("invalid named replacement rejected; previous rule remained stored", flush=True)
               finally:
                   server.shutdown()
                   server.server_close()
