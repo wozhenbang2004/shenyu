@@ -1,0 +1,25 @@
+name: Verify ShenYu 8639 conflict resolution
+on:
+  push:
+    branches: [ci-test/shenyu-8639-upstream-merge-20261201]
+permissions:
+  contents: read
+jobs:
+  metrics:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 375fbc822d279ea55bb46389549dd10e698a8827
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Run Prometheus lifecycle suite
+        run: |
+          test "$(git rev-parse HEAD)" = "375fbc822d279ea55bb46389549dd10e698a8827"
+          bash .github/scripts/ensure-maven-wrapper.sh
+          bash .github/scripts/maven-with-retry.sh ./mvnw -B -ntp -pl shenyu-plugin/shenyu-plugin-metrics -am -Dtest='Prometheus*Test' -Dsurefire.failIfNoSpecifiedTests=false -Dmaven.javadoc.skip=true verify
+          test -f shenyu-plugin/shenyu-plugin-metrics/target/surefire-reports/TEST-org.apache.shenyu.plugin.metrics.prometheus.PrometheusMetricsServiceLifecycleTest.xml
