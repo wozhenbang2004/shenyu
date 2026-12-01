@@ -114,6 +114,30 @@ public final class RpcParamTransformPluginTest {
                 JsonParser.parseString(exchange.getAttribute(Constants.PARAM_TRANSFORM)));
     }
 
+    @Test
+    public void testFormBodyUsesDeclaredCharset() {
+        assertFormBody(MediaType.parseMediaType("application/x-www-form-urlencoded;charset=ISO-8859-1"), "caf%E9=cr%E8me");
+    }
+
+    @Test
+    public void testFormBodyDefaultsToUtf8() {
+        assertFormBody(MediaType.APPLICATION_FORM_URLENCODED, "caf%C3%A9=cr%C3%A8me");
+    }
+
+    private void assertFormBody(final MediaType mediaType, final String form) {
+        final ServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/rpc")
+                .contentType(mediaType).body(form + "&name=first&name=second"));
+        ShenyuContext context = new ShenyuContext();
+        context.setRpcType(RpcTypeEnum.DUBBO.getName());
+        exchange.getAttributes().put(Constants.CONTEXT, context);
+
+        StepVerifier.create(rpcParamTransformPlugin.execute(exchange, next -> {
+            Assertions.assertEquals(JsonParser.parseString("{\"café\":\"crème\",\"name\":\"first\"}"),
+                    JsonParser.parseString(next.getAttribute(Constants.PARAM_TRANSFORM)));
+            return Mono.empty();
+        })).verifyComplete();
+    }
+
     /**
      * Test query parameters.
      */

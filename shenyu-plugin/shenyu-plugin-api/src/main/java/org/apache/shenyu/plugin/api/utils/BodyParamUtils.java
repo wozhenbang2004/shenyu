@@ -18,6 +18,7 @@
 package org.apache.shenyu.plugin.api.utils;
 
 import java.net.URLDecoder;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -62,13 +63,24 @@ public final class BodyParamUtils {
      * @return the string change to linkedMultiValueMap.
      */
     public static LinkedMultiValueMap<String, String> buildBodyParams(final String param) {
+        return buildBodyParams(param, StandardCharsets.UTF_8);
+    }
+
+    /**
+     * Decode URL-encoded form parameters with the request charset.
+     *
+     * @param param encoded form body
+     * @param charset form charset
+     * @return decoded form parameters
+     */
+    public static LinkedMultiValueMap<String, String> buildBodyParams(final String param, final Charset charset) {
         LinkedMultiValueMap<String, String> params = new LinkedMultiValueMap<>();
         Matcher matcher = QUERY_PARAM_PATTERN.matcher(param);
         while (matcher.find()) {
-            String name = URLDecoder.decode(matcher.group(1), StandardCharsets.UTF_8);
+            String name = URLDecoder.decode(matcher.group(1), charset);
             String eq = matcher.group(2);
             String value = matcher.group(3);
-            params.add(name, Objects.nonNull(value) ? URLDecoder.decode(value, StandardCharsets.UTF_8) : (StringUtils.isNotBlank(eq) ? "" : null));
+            params.add(name, Objects.nonNull(value) ? URLDecoder.decode(value, charset) : (StringUtils.isNotBlank(eq) ? "" : null));
         }
         return params;
     }

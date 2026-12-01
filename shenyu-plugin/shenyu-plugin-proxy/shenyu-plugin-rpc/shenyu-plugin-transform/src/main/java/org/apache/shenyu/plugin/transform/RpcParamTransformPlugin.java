@@ -34,6 +34,7 @@ import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.Objects;
 import java.util.Optional;
@@ -53,7 +54,8 @@ public class RpcParamTransformPlugin implements ShenyuPlugin {
                 return body(exchange, request, chain);
             }
             if (MediaType.APPLICATION_FORM_URLENCODED.isCompatibleWith(mediaType)) {
-                return formData(exchange, request, chain);
+                Charset charset = Optional.ofNullable(mediaType.getCharset()).orElse(StandardCharsets.UTF_8);
+                return formData(exchange, request, chain, charset);
             }
             return query(exchange, request, chain);
         }
@@ -75,20 +77,21 @@ public class RpcParamTransformPlugin implements ShenyuPlugin {
                 .flatMap(data -> Mono.just(Optional.of(data)))
                 .defaultIfEmpty(Optional.empty())
                 .flatMap(body -> {
-                    body.ifPresent(dataBuffer -> exchange.getAttributes().put(Constants.PARAM_TRANSFORM, resolveBodyFromRequest(dataBuffer)));
+                    body.ifPresent(dataBuffer -> exchange.getAttributes().put(Constants.PARAM_TRANSFORM, resolveBodyFromRequest(dataBuffer, StandardCharsets.UTF_8)));
                     return chain.execute(exchange);
                 }));
     }
 
-    private Mono<Void> formData(final ServerWebExchange exchange, final ServerHttpRequest serverHttpRequest, final ShenyuPluginChain chain) {
+    private Mono<Void> formData(final ServerWebExchange exchange, final ServerHttpRequest serverHttpRequest,
+                               final ShenyuPluginChain chain, final Charset charset) {
         return Mono.from(DataBufferUtils.join(serverHttpRequest.getBody())
                 .flatMap(data -> Mono.just(Optional.of(data)))
                 .defaultIfEmpty(Optional.empty())
                 .flatMap(map -> {
                     if (map.isPresent()) {
-                        String param = resolveBodyFromRequest(map.get());
+                        String param = resolveBodyFromRequest(map.get(), charset);
                         LinkedMultiValueMap<String, String> linkedMultiValueMap;
-                        linkedMultiValueMap = BodyParamUtils.buildBodyParams(param);
+                        linkedMultiValueMap = BodyParamUtils.buildBodyParams(param, charset);
                         exchange.getAttributes().put(Constants.PARAM_TRANSFORM, HttpParamConverter.toMap(() -> linkedMultiValueMap));
                     }
                     return chain.execute(exchange);
@@ -110,10 +113,10 @@ public class RpcParamTransformPlugin implements ShenyuPlugin {
     }
 
     @NonNull
-    private String resolveBodyFromRequest(final DataBuffer dataBuffer) {
+    private String resolveBodyFromRequest(final DataBuffer dataBuffer, final Charset charset) {
         byte[] bytes = new byte[dataBuffer.readableByteCount()];
         dataBuffer.read(bytes);
         DataBufferUtils.release(dataBuffer);
-        return new String(bytes, StandardCharsets.UTF_8);
+        return new String(bytes, charset);
     }
 }
