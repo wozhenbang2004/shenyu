@@ -104,7 +104,7 @@ public class SpringMvcClientEventListener extends AbstractContextRefreshedEventL
         RequestMapping requestMapping = AnnotatedElementUtils.findMergedAnnotation(method, RequestMapping.class);
         String produce = requestMapping.produces().length == 0 ? ShenyuClientConstants.MEDIA_TYPE_ALL_VALUE : String.join(",", requestMapping.produces());
         String consume = requestMapping.consumes().length == 0 ? ShenyuClientConstants.MEDIA_TYPE_ALL_VALUE : String.join(",", requestMapping.consumes());
-        String[] values = requestMapping.value();
+        String[] values = Arrays.stream(requestMapping.value()).map(this::resolveMappingPath).toArray(String[]::new);
         RequestMethod[] requestMethods = requestMapping.method();
         if (requestMethods.length == 0) {
             requestMethods = RequestMethod.values();
@@ -206,6 +206,7 @@ public class SpringMvcClientEventListener extends AbstractContextRefreshedEventL
         RequestMapping requestMapping = AnnotationUtils.findAnnotation(clazz, RequestMapping.class);
         if (Objects.nonNull(requestMapping) && ArrayUtils.isNotEmpty(requestMapping.path())) {
             List<String> paths = Arrays.stream(requestMapping.path())
+                    .map(this::resolveMappingPath)
                     .filter(StringUtils::isNotBlank)
                     .map(p -> formatPath(String.format("%s/%s", rootPath, p)))
                     .collect(Collectors.toList());
@@ -317,10 +318,15 @@ public class SpringMvcClientEventListener extends AbstractContextRefreshedEventL
         for (Class<? extends Annotation> mapping : mappingAnnotation) {
             final List<String> paths = getPathListByAnnotation(AnnotatedElementUtils.findMergedAnnotation(method, mapping));
             if (!paths.isEmpty()) {
-                return paths;
+                return RequestMapping.class.equals(mapping)
+                        ? paths.stream().map(this::resolveMappingPath).collect(Collectors.toList()) : paths;
             }
         }
         return Collections.emptyList();
+    }
+
+    private String resolveMappingPath(final String path) {
+        return path.contains("${") ? env.resolvePlaceholders(path) : path;
     }
 
     private List<String> getPathListByAnnotation(@Nullable final Annotation annotation) {
