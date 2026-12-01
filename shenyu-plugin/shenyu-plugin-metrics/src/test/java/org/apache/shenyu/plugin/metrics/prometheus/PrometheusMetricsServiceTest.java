@@ -18,6 +18,7 @@
 package org.apache.shenyu.plugin.metrics.prometheus;
 
 import io.prometheus.client.CollectorRegistry;
+import io.prometheus.client.Gauge;
 import io.prometheus.client.exporter.HTTPServer;
 import org.apache.shenyu.common.config.ShenyuConfig.MetricsConfig;
 import org.apache.shenyu.common.metrics.LoggingQueueMetrics;
@@ -31,7 +32,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.lang.reflect.Field;
+import java.net.URI;
+import java.net.URLConnection;
+import java.nio.charset.StandardCharsets;
 import java.util.Properties;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -89,6 +95,53 @@ public final class PrometheusMetricsServiceTest {
         assertTrue(SERVICE.getRegistered().get());
     }
     
+    @Test
+    public void testRestartPreservesSharedCollectors() throws IOException {
+        final Gauge applicationGauge = Gauge.build().name("shenyu_exporter_restart_application")
+                .help("Application gauge for the exporter restart test.").register();
+        applicationGauge.set(7);
+        final PrometheusMetricsRegister register = new PrometheusMetricsRegister();
+        register.registerCounter("shenyu_exporter_restart_requests", null, "Requests before and after an exporter restart.");
+        register.counterIncrement("shenyu_exporter_restart_requests", null, 1);
+        final MetricsConfig config = new MetricsConfig();
+        config.setHost("127.0.0.1");
+        config.setPort(0);
+        config.setProps(new Properties());
+        final PrometheusMetricsService service = new PrometheusMetricsService();
+        final LoggingQueueMetrics queue = new LoggingQueueMetrics(getClass(), Mode.SINGLE, () -> 2, () -> 10);
+        queue.register();
+        try {
+            service.start(config, register);
+            final String initial = scrape(service);
+            assertTrue(initial.contains("shenyu_exporter_restart_application 7.0"));
+            assertTrue(initial.contains("shenyu_exporter_restart_requests_total 1.0"));
+
+            service.stop();
+            register.counterIncrement("shenyu_exporter_restart_requests", null, 2);
+            service.start(config, register);
+
+            final String restarted = scrape(service);
+            assertTrue(restarted.contains("shenyu_exporter_restart_application 7.0"), "Exporter restart removed an application collector");
+            assertTrue(restarted.contains("shenyu_exporter_restart_requests_total 3.0"), "Exporter restart removed the reporter counter");
+            assertEquals(2.0, CollectorRegistry.defaultRegistry.getSampleValue(LabelNames.LOGGING_QUEUE_SIZE,
+                    new String[]{"collector", "mode"}, new String[]{getClass().getName(), "single"}));
+        } finally {
+            service.stop();
+            queue.unregister();
+            CollectorRegistry.defaultRegistry.unregister(applicationGauge);
+        }
+    }
+
+    private String scrape(final PrometheusMetricsService service) throws IOException {
+        final URI endpoint = URI.create("http://127.0.0.1:" + service.getServer().getPort() + "/metrics");
+        final URLConnection connection = endpoint.toURL().openConnection();
+        connection.setConnectTimeout(2_000);
+        connection.setReadTimeout(2_000);
+        try (InputStream input = connection.getInputStream()) {
+            return new String(input.readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
+
     @AfterAll
     public static void close() {
         SERVICE.stop();
