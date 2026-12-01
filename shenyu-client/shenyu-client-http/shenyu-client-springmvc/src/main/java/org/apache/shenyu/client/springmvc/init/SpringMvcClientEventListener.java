@@ -37,11 +37,9 @@ import org.javatuples.Sextet;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationContext;
-import org.springframework.context.EmbeddedValueResolverAware;
 import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.core.annotation.AnnotationUtils;
 import org.springframework.core.env.Environment;
-import org.springframework.util.StringValueResolver;
 import org.springframework.lang.NonNull;
 import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Controller;
@@ -66,8 +64,7 @@ import java.util.stream.Stream;
 /**
  * The type Shenyu spring mvc client event listener.
  */
-public class SpringMvcClientEventListener extends AbstractContextRefreshedEventListener<Object, ShenyuSpringMvcClient>
-        implements EmbeddedValueResolverAware {
+public class SpringMvcClientEventListener extends AbstractContextRefreshedEventListener<Object, ShenyuSpringMvcClient> {
 
     private static final Logger LOG = LoggerFactory.getLogger(SpringMvcClientEventListener.class);
 
@@ -80,8 +77,6 @@ public class SpringMvcClientEventListener extends AbstractContextRefreshedEventL
     private final boolean addPrefixed;
 
     private final Environment env;
-
-    private StringValueResolver embeddedValueResolver = value -> value;
 
     /**
      * Instantiates a new context refreshed event listener.
@@ -105,20 +100,11 @@ public class SpringMvcClientEventListener extends AbstractContextRefreshedEventL
     }
 
     @Override
-    public void setEmbeddedValueResolver(final StringValueResolver resolver) {
-        this.embeddedValueResolver = resolver;
-    }
-
-    @Override
     protected Sextet<String[], String, String, ApiHttpMethodEnum[], RpcTypeEnum, String> buildApiDocSextet(final Method method, final Annotation annotation, final Map<String, Object> beans) {
         RequestMapping requestMapping = AnnotatedElementUtils.findMergedAnnotation(method, RequestMapping.class);
         String produce = requestMapping.produces().length == 0 ? ShenyuClientConstants.MEDIA_TYPE_ALL_VALUE : String.join(",", requestMapping.produces());
         String consume = requestMapping.consumes().length == 0 ? ShenyuClientConstants.MEDIA_TYPE_ALL_VALUE : String.join(",", requestMapping.consumes());
-        String[] values = Arrays.stream(requestMapping.value())
-                .map(embeddedValueResolver::resolveStringValue)
-                .map(this::pathJoin)
-                .distinct()
-                .toArray(String[]::new);
+        String[] values = requestMapping.value();
         RequestMethod[] requestMethods = requestMapping.method();
         if (requestMethods.length == 0) {
             requestMethods = RequestMethod.values();
@@ -220,10 +206,8 @@ public class SpringMvcClientEventListener extends AbstractContextRefreshedEventL
         RequestMapping requestMapping = AnnotationUtils.findAnnotation(clazz, RequestMapping.class);
         if (Objects.nonNull(requestMapping) && ArrayUtils.isNotEmpty(requestMapping.path())) {
             List<String> paths = Arrays.stream(requestMapping.path())
-                    .map(embeddedValueResolver::resolveStringValue)
                     .filter(StringUtils::isNotBlank)
                     .map(p -> formatPath(String.format("%s/%s", rootPath, p)))
-                    .distinct()
                     .collect(Collectors.toList());
             if (!paths.isEmpty()) {
                 return paths;
@@ -333,8 +317,7 @@ public class SpringMvcClientEventListener extends AbstractContextRefreshedEventL
         for (Class<? extends Annotation> mapping : mappingAnnotation) {
             final List<String> paths = getPathListByAnnotation(AnnotatedElementUtils.findMergedAnnotation(method, mapping));
             if (!paths.isEmpty()) {
-                return RequestMapping.class.equals(mapping)
-                        ? paths.stream().map(embeddedValueResolver::resolveStringValue).distinct().collect(Collectors.toList()) : paths;
+                return paths;
             }
         }
         return Collections.emptyList();

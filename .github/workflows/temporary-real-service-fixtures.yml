@@ -1,0 +1,75 @@
+name: Prepare ShenYu real-service test dependencies
+on:
+  push:
+    branches: ['ci-test/shenyu-runtime-fixtures-20261201']
+permissions:
+  contents: read
+jobs:
+  runtime-dependencies:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: temurin
+      - name: Resolve fixture dependencies from Maven Central
+        run: |
+          mkdir -p /tmp/shenyu-runtime-deps
+          cd /tmp/shenyu-runtime-deps
+          mvn -B -ntp org.apache.maven.plugins:maven-dependency-plugin:3.7.1:copy -Dartifact=org.javatuples:javatuples:1.2 -DoutputDirectory="$PWD"
+          mvn -B -ntp org.apache.maven.plugins:maven-dependency-plugin:3.7.1:copy -Dartifact=org.apache.dubbo:dubbo:3.2.14 -DoutputDirectory="$PWD"
+          sha256sum ./*.jar > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shenyu-test-dependencies
+          path: /tmp/shenyu-runtime-deps/
+          retention-days: 3
+          if-no-files-found: error
+  runtime-packages:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    name: Build fixture - ${{ matrix.case.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        case:
+          - name: baseline-admin-mvc
+            sha: 65105b21561350338aeda2e60d4752146f291781
+            modules: ':shenyu-admin,:shenyu-client-springmvc'
+          - name: swagger-admin
+            sha: 2dae441cb6ff0be132532fb3201e7fd8b4fca61a
+            modules: ':shenyu-admin'
+          - name: mvc-client
+            sha: 94d96a6cfe528bd3cd4ecbb2fbc94ff6610c456e
+            modules: ':shenyu-client-springmvc'
+          - name: baseline-gateway
+            sha: 65105b21561350338aeda2e60d4752146f291781
+            modules: ':shenyu-bootstrap'
+          - name: rpc-gateway
+            sha: c5975d4b73d66687b98cda6f8f1f91bdfa34ea24
+            modules: ':shenyu-bootstrap'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.case.sha }}
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = "${{ matrix.case.sha }}"
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: temurin
+      - run: bash .github/scripts/ensure-maven-wrapper.sh
+      - name: Package runtime fixtures only
+        run: ./mvnw -B -ntp -pl '${{ matrix.case.modules }}' -am package -DskipTests -Dmaven.javadoc.skip=true
+      - name: Collect runtime package and revision
+        run: |
+          mkdir -p /tmp/shenyu-packet
+          git rev-parse HEAD > /tmp/shenyu-packet/SOURCE_SHA
+          find shenyu-admin shenyu-bootstrap shenyu-client/shenyu-client-http/shenyu-client-springmvc -path '*/target/*' -type f -name '*.jar' \( -name 'shenyu-admin-*.jar' -o -name 'shenyu-bootstrap-*.jar' -o -name 'shenyu-client-springmvc-*.jar' \) -not -name '*-sources.jar' -not -name '*-javadoc.jar' -exec cp -t /tmp/shenyu-packet -- {} +
+          test -n "$(find /tmp/shenyu-packet -name '*.jar' -print -quit)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fixture-${{ matrix.case.name }}
+          path: /tmp/shenyu-packet/
+          if-no-files-found: error
+          retention-days: 3
