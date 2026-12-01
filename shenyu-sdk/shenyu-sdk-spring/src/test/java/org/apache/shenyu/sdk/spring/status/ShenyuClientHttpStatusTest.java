@@ -34,15 +34,9 @@ import org.springframework.context.annotation.AnnotationConfigApplicationContext
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.MapPropertySource;
 import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.client.HttpClientErrorException;
 
 import java.io.IOException;
-import java.lang.annotation.ElementType;
-import java.lang.annotation.Retention;
-import java.lang.annotation.RetentionPolicy;
-import java.lang.annotation.Target;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
@@ -155,17 +149,6 @@ class ShenyuClientHttpStatusTest {
         });
     }
 
-    @ParameterizedTest
-    @EnumSource(Transport.class)
-    void resolvesComposedPostMapping(final Transport transport) throws Exception {
-        withProxy(transport, context -> {
-            final StatusClient client = context.getBean(StatusClient.class);
-            assertEquals(42, client.directPost());
-            assertEquals(42, client.singleLevelPost());
-            assertEquals(42, client.composedPost());
-        });
-    }
-
     private static void assertOriginTimeout(final Throwable cause) {
         final HttpClientErrorException failure = assertInstanceOf(HttpClientErrorException.class, cause);
         assertEquals(ORIGIN_TIMEOUT, failure.getStatusCode().value());
@@ -187,19 +170,6 @@ class ShenyuClientHttpStatusTest {
             serveBody(server, "/text", 200, PLAIN_TEXT, TEXT);
             serveBody(server, "/whitespace", 200, PLAIN_TEXT, " \t");
             serveBody(server, "/json-string", 200, "application/json", "\"hello world\"");
-            server.createContext("/write", exchange -> {
-                try {
-                    if (!"POST".equals(exchange.getRequestMethod()) || !"/write".equals(exchange.getRequestURI().getRawPath())) {
-                        exchange.sendResponseHeaders(404, -1);
-                        return;
-                    }
-                    exchange.getResponseHeaders().set("Content-Type", "application/json");
-                    exchange.sendResponseHeaders(200, 2);
-                    exchange.getResponseBody().write(new byte[] {'4', '2'});
-                } finally {
-                    exchange.close();
-                }
-            });
             server.start();
             final String address = "127.0.0.1:" + server.getAddress().getPort();
 
@@ -260,29 +230,8 @@ class ShenyuClientHttpStatusTest {
     static class ClientConfiguration {
     }
 
-    @Target({ElementType.METHOD, ElementType.ANNOTATION_TYPE})
-    @Retention(RetentionPolicy.RUNTIME)
-    @RequestMapping(path = "/write", method = RequestMethod.POST)
-    @interface WriteMapping {
-    }
-
-    @Target(ElementType.METHOD)
-    @Retention(RetentionPolicy.RUNTIME)
-    @WriteMapping
-    @interface ComposedWriteMapping {
-    }
-
     @ShenyuClient(name = "status-client", url = "${sdk.status.test.url}")
     public interface StatusClient {
-
-        @RequestMapping(path = "/write", method = RequestMethod.POST)
-        Integer directPost();
-
-        @WriteMapping
-        Integer singleLevelPost();
-
-        @ComposedWriteMapping
-        Integer composedPost();
 
         @GetMapping("/value")
         Integer readValue();

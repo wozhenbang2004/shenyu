@@ -1,0 +1,57 @@
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License.  You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: Verify added lines for five ShenYu patches
+on:
+  push:
+    branches: ['ci-test/shenyu-five-added-lines-20261201']
+permissions:
+  contents: read
+jobs:
+  added-lines:
+    runs-on: ubuntu-latest
+    name: Quality gate - ${{ matrix.case.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        case:
+          - name: sdk
+            sha: 23521a035cc5a1798f7c1b22bc74ee07601ebb54
+          - name: mvc
+            sha: 94d96a6cfe528bd3cd4ecbb2fbc94ff6610c456e
+          - name: loadbalancer
+            sha: 0a443311f826e5af4c51124ca412babbec719237
+          - name: swagger
+            sha: 2dae441cb6ff0be132532fb3201e7fd8b4fca61a
+          - name: rpc
+            sha: c5975d4b73d66687b98cda6f8f1f91bdfa34ea24
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.case.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = "${{ matrix.case.sha }}" && test "$(git rev-parse HEAD^)" = '65105b21561350338aeda2e60d4752146f291781'
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: temurin
+      - run: python3 -B .github/scripts/test-check-new-code-quality.py
+      - name: Check added lines with the repository-pinned Checkstyle
+        run: |
+          jar="$RUNNER_TEMP/checkstyle-9.3-all.jar"
+          curl -fsSL --retry 3 --retry-delay 5 -o "$jar" "https://github.com/checkstyle/checkstyle/releases/download/checkstyle-9.3/checkstyle-9.3-all.jar"
+          echo "02ad3307e46059a7c4f8af6c5f61f477bc5fd910e56afb145c45904c95d213ac  $jar" | sha256sum --check --strict
+          python3 -B .github/scripts/check-new-code-quality.py --base HEAD^ --checkstyle-jar "$jar" --java "$JAVA_HOME/bin/java" --mode enforce
