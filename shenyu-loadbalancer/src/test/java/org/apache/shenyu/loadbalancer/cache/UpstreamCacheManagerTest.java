@@ -133,6 +133,33 @@ public class UpstreamCacheManagerTest {
     }
 
     @Test
+    public void testDisablingHealthCheckRestoresUnhealthyUpstream() {
+        final UpstreamCacheManager manager = UpstreamCacheManager.getInstance();
+        final String selectorId = "DISABLE_CHECK_FOR_UNHEALTHY";
+        final String address = "127.0.0.1:1";
+        final Upstream previous = Upstream.builder()
+                .protocol("http://").url(address).status(false).healthCheckEnabled(true).build();
+        final Upstream updated = Upstream.builder()
+                .protocol("http://").url(address).status(true).healthCheckEnabled(false).weight(25).build();
+        try {
+            manager.submit(selectorId, List.of(previous));
+            Assertions.assertTrue(getUpstreamCheckTask(manager).getUnhealthyUpstream().get(selectorId).contains(previous));
+            manager.submit(selectorId, List.of(updated));
+            final List<Upstream> available = manager.findUpstreamListBySelectorId(selectorId);
+            Assertions.assertEquals(List.of(previous), available);
+            Assertions.assertSame(previous, available.get(0));
+            Assertions.assertTrue(previous.isStatus());
+            Assertions.assertTrue(previous.isHealthy());
+            Assertions.assertFalse(previous.isHealthCheckEnabled());
+            Assertions.assertEquals(25, previous.getWeight());
+            final List<Upstream> unhealthy = getUpstreamCheckTask(manager).getUnhealthyUpstream().get(selectorId);
+            Assertions.assertTrue(Objects.isNull(unhealthy) || unhealthy.isEmpty());
+        } finally {
+            manager.removeByKey(selectorId);
+        }
+    }
+
+    @Test
     @Order(6)
     public void testSubmitWithStatusFalsePreservesUnhealthyState() {
         final UpstreamCacheManager upstreamCacheManager = UpstreamCacheManager.getInstance();

@@ -383,10 +383,15 @@ public final class UpstreamCacheManager {
             .filter(validUp -> !existUpstreamList.contains(validUp))
             .forEach(up -> {
                 Upstream prevUnhealthy = currentUnhealthyMap.get(up.identity());
-                if (Objects.nonNull(prevUnhealthy)) {
-                    task.putToMap(task.getUnhealthyUpstream(), selectorId, up);
-                } else {
+                if (Objects.isNull(prevUnhealthy)) {
                     task.triggerAddOne(selectorId, up);
+                } else if (!up.isHealthCheckEnabled()) {
+                    prevUnhealthy.setHealthCheckEnabled(false);
+                    prevUnhealthy.setStatus(true);
+                    prevUnhealthy.setHealthy(true);
+                    prevUnhealthy.setWeight(up.getWeight());
+                    task.triggerRemoveOne(selectorId, prevUnhealthy);
+                    task.triggerAddOne(selectorId, prevUnhealthy);
                 }
             });
     }
