@@ -128,7 +128,7 @@ public final class PrometheusMetricsServiceTest {
         } finally {
             service.stop();
             queue.unregister();
-            CollectorRegistry.defaultRegistry.unregister(applicationGauge);
+            CollectorRegistry.defaultRegistry.clear();
         }
     }
 
