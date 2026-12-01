@@ -1,0 +1,60 @@
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License.  You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: ShenYu registration and Swagger verification
+on:
+  push:
+    branches: [ci-test/shenyu-mvc-swagger-20261201]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        java: ['17', '21']
+        component: [springmvc, swagger]
+        include:
+          - component: springmvc
+            sha: 3b65dd8f21e7ae3f71e311d6d815b967f9fb8934
+            module: shenyu-client/shenyu-client-http/shenyu-client-springmvc
+            tests: SpringMvcClientEventListenerTest,SpringMvcApiMetaRegisterTest
+          - component: swagger
+            sha: 2dae441cb6ff0be132532fb3201e7fd8b4fca61a
+            module: shenyu-admin
+            tests: SwaggerImportServiceImplTest,SwaggerImportControllerTest,DocManagerImplTest,SwaggerDocParserTest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+      - name: Run module regression
+        env:
+          CANDIDATE_SHA: ${{ matrix.sha }}
+          MODULE: ${{ matrix.module }}
+          TESTS: ${{ matrix.tests }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          bash .github/scripts/ensure-maven-wrapper.sh
+          ./mvnw -B -ntp -pl "$MODULE" -am test "-Dtest=$TESTS" -Dsurefire.failIfNoSpecifiedTests=false
+      - name: Verify Apache license headers
+        if: matrix.java == '17'
+        run: ./mvnw -B -ntp org.apache.rat:apache-rat-plugin:0.15:check
