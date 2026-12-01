@@ -36,7 +36,6 @@ import java.util.Collections;
 import java.util.Objects;
 
 import static org.springframework.core.annotation.AnnotatedElementUtils.findMergedAnnotation;
-import static org.springframework.core.annotation.AnnotatedElementUtils.hasAnnotation;
 
 /**
  * SpringMvcContract.
@@ -64,7 +63,7 @@ public class SpringMvcContract extends Contract.BaseContract {
                                              final Method method, final ShenyuClientFactoryBean shenyuClientFactoryBean) {
 
         if (!(methodAnnotation instanceof RequestMapping)
-                && !hasAnnotation(methodAnnotation.annotationType(), RequestMapping.class)) {
+                && !methodAnnotation.annotationType().isAnnotationPresent(RequestMapping.class)) {
             return;
         }
 
