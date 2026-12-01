@@ -1,0 +1,164 @@
+name: Temporary RPC provider verification
+on:
+  push:
+    branches:
+      - ci-test/shenyu-rpc-provider-exact-20261201
+permissions:
+  actions: read
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/download-artifact@v4
+        with:
+          name: distribution-baseline-gateway
+          run-id: '46607366033'
+          github-token: ${{ github.token }}
+          path: raw-base
+      - uses: actions/download-artifact@v4
+        with:
+          name: distribution-rpc-gateway
+          run-id: '46607366033'
+          github-token: ${{ github.token }}
+          path: raw-fixed
+      - name: Execute exact before and after comparison
+        run: |
+          mkdir evidence
+          cd evidence
+          (cd ../raw-base && zip -q ../evidence/base.zip SOURCE_SHA *-bin.tar.gz)
+          (cd ../raw-fixed && zip -q ../evidence/fixed.zip SOURCE_SHA *-bin.tar.gz)
+          cat > Probe.java <<'JAVA'
+          import java.nio.charset.StandardCharsets;
+          import java.util.concurrent.CountDownLatch;
+          import org.apache.dubbo.config.*;
+          import org.apache.shenyu.common.constant.Constants;
+          import org.apache.shenyu.common.dto.*;
+          import org.apache.shenyu.common.dto.convert.plugin.DubboRegisterConfig;
+          import org.apache.shenyu.common.enums.RpcTypeEnum;
+          import org.apache.shenyu.plugin.api.context.ShenyuContext;
+          import org.apache.shenyu.plugin.apache.dubbo.ApacheDubboPlugin;
+          import org.apache.shenyu.plugin.apache.dubbo.cache.ApacheDubboConfigCache;
+          import org.apache.shenyu.plugin.apache.dubbo.proxy.ApacheDubboProxyService;
+          import org.apache.shenyu.plugin.dubbo.common.param.DubboParamResolveServiceImpl;
+          import org.apache.shenyu.plugin.transform.RpcParamTransformPlugin;
+          import org.springframework.http.server.reactive.ReactorHttpHandlerAdapter;
+          import org.springframework.web.server.adapter.WebHttpHandlerBuilder;
+          import reactor.core.publisher.Mono;
+          import reactor.netty.http.server.HttpServer;
+          
+          public class Probe {
+              public interface Echo { String echo(String value); }
+              public static class EchoImpl implements Echo {
+                  public String echo(String value) {
+                      System.out.println("PROVIDER RECEIVED: " + value);
+                      return "provider:" + value;
+                  }
+              }
+              public static void main(String[] args) throws Exception {
+                  if (args[0].equals("provider")) {
+                      var app = new ApplicationConfig("fixture-provider");
+                      app.setQosEnable(false);
+                      app.setRegisterMode("interface");
+                      var protocol = new ProtocolConfig("dubbo", 23551);
+                      var service = new ServiceConfig<Echo>();
+                      service.setApplication(app);
+                      service.setRegistry(new RegistryConfig("N/A"));
+                      service.setProtocol(protocol);
+                      service.setInterface(Echo.class);
+                      service.setRef(new EchoImpl());
+                      service.export();
+                      System.out.println("PROVIDER READY");
+                      new CountDownLatch(1).await();
+                      return;
+                  }
+                  var config = new DubboRegisterConfig();
+                  config.setRegister("N/A");
+                  ApacheDubboConfigCache.getInstance().init(config);
+                  var transform = new RpcParamTransformPlugin();
+                  var dubbo = new ApacheDubboPlugin(new ApacheDubboProxyService(new DubboParamResolveServiceImpl()));
+                  var metadata = new MetaData();
+                  metadata.setPath("/rpc-charset");
+                  metadata.setServiceName(Echo.class.getName());
+                  metadata.setMethodName("echo");
+                  metadata.setParameterTypes("java.lang.String");
+                  metadata.setRpcExt("{\"url\":\"dubbo://10.75.0.1:23551/" + Echo.class.getName() + "\"}");
+                  var selector = new SelectorData();
+                  selector.setId("fixture-selector");
+                  var rule = new RuleData();
+                  rule.setId("fixture-rule");
+                  var adapter = new ReactorHttpHandlerAdapter(WebHttpHandlerBuilder.webHandler(exchange -> {
+                      var context = new ShenyuContext();
+                      context.setRpcType(RpcTypeEnum.DUBBO.getName());
+                      context.setPath("/rpc-charset");
+                      exchange.getAttributes().put(Constants.CONTEXT, context);
+                      exchange.getAttributes().put(Constants.META_DATA, metadata);
+                      return transform.execute(exchange, next -> dubbo.doExecute(next, completed -> Mono.defer(() -> {
+                          Object result = completed.getRequiredAttribute(Constants.RPC_RESULT);
+                          byte[] bytes = result.toString().getBytes(StandardCharsets.UTF_8);
+                          return completed.getResponse().writeWith(Mono.just(completed.getResponse().bufferFactory().wrap(bytes)));
+                      }), selector, rule));
+                  }).build());
+                  var server = HttpServer.create().host("127.0.0.1").port(Integer.parseInt(args[1])).handle(adapter).bindNow();
+                  System.out.println("GATEWAY FIXTURE READY " + server.port());
+                  server.onDispose().block();
+              }
+          }
+          JAVA
+          cat > run.sh <<'SCRIPT'
+          #!/usr/bin/env bash
+          # Run only on a private runner/network namespace. Dubbo may wildcard-bind its test port.
+          set -euo pipefail
+          : "${JAVA_HOME:?Set JAVA_HOME to JDK 21}"
+          J="$JAVA_HOME/bin"
+          for v in base fixed; do
+            case "$v" in
+              base) sha=65105b21561350338aeda2e60d4752146f291781;;
+              fixed) sha=c5975d4b73d66687b98cda6f8f1f91bdfa34ea24;;
+            esac
+            test "$(unzip -p "$v.zip" SOURCE_SHA)" = "$sha"
+            mkdir -p "$v"
+            unzip -p "$v.zip" '*-bin.tar.gz' | tar -xz -C "$v" --strip-components=1
+          done
+          "$J/javac" -cp 'base/lib/*' Probe.java
+          pids=''; trap 'kill $pids 2>/dev/null || true' EXIT
+          DUBBO_IP_TO_BIND=10.75.0.1 DUBBO_IP_TO_REGISTRY=10.75.0.1 "$J/java" -cp '.:base/lib/*' Probe provider > provider.log 2>&1 & pids="$!"
+          for i in $(seq 1 25); do grep -q 'PROVIDER READY' provider.log && break; sleep 1; done
+          grep -q 'PROVIDER READY' provider.log || { tail -60 provider.log; exit 2; }
+          : > assertions.log
+          for e in base:23552 fixed:23553; do
+            v=${e%:*}; p=${e#*:}
+            "$J/java" -cp ".:$v/lib/*" Probe gateway "$p" > "$v-fixture.log" 2>&1 & pids="$pids $!"
+            for i in $(seq 1 20); do grep -q 'GATEWAY FIXTURE READY' "$v-fixture.log" && break; sleep 1; done
+            grep -q 'GATEWAY FIXTURE READY' "$v-fixture.log" || { tail -60 "$v-fixture.log"; exit 3; }
+            for n in 1 2 3; do
+              case "$n" in
+                1) media='application/x-www-form-urlencoded;charset=ISO-8859-1'; body='value=cr%E8me';;
+                2) media='application/x-www-form-urlencoded'; body='value=cr%C3%A8me';;
+                3) media='application/json'; body='{"value":"crème"}';;
+              esac
+              exp='provider:crème'
+              if [[ "$v/$n" == base/1 ]]; then exp='provider:cr�me'; fi
+              got=$(curl -sS --max-time 12 -w '|%{http_code}' -H "Content-Type: $media" --data-binary "$body" "http://127.0.0.1:$p/rpc-charset")
+              printf '%s %s => %s\n' "$v" "$media" "$got" | tee -a assertions.log
+              if [[ "$got" != "$exp|200" ]]; then tail -50 "$v-fixture.log"; exit 4; fi
+            done
+          done
+          grep 'PROVIDER RECEIVED' provider.log | tee -a assertions.log
+          test "$(grep -c 'PROVIDER RECEIVED' provider.log)" -eq 6
+          SCRIPT
+          sudo --preserve-env=JAVA_HOME unshare --net bash -ec 'ip link set lo up; ip addr add 10.75.0.1/32 dev lo; bash run.sh'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rpc-provider-exact-evidence
+          path: |
+            evidence/Probe.java
+            evidence/run.sh
+            evidence/*.log
+          if-no-files-found: ignore
