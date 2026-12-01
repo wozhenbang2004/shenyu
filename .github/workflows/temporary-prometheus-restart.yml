@@ -1,0 +1,59 @@
+name: Prometheus exporter restart verification
+on:
+  push:
+    branches: [ci-test/shenyu-8638-prometheus-restart-verification]
+permissions:
+  contents: read
+jobs:
+  restart:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: baseline
+            sha: 01713e3b2f6fab736ef1a3ab7581df319171227c
+          - version: candidate
+            sha: 30c794124c13dce6142a8352a63d317d6a4c45d3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Check added Java lines
+        if: matrix.version == 'candidate'
+        run: |
+          tmp="$RUNNER_TEMP/checkstyle-9.3-all.jar"
+          curl -fsSL --retry 3 -o "$tmp" https://github.com/checkstyle/checkstyle/releases/download/checkstyle-9.3/checkstyle-9.3-all.jar
+          echo "02ad3307e46059a7c4f8af6c5f61f477bc5fd910e56afb145c45904c95d213ac  $tmp" | sha256sum --check --strict
+          python3 -B .github/scripts/check-new-code-quality.py --base 01713e3b2f6fab736ef1a3ab7581df319171227c --checkstyle-jar "$tmp" --java "$JAVA_HOME/bin/java" --mode enforce
+      - name: Verify exact checkout and initialize Maven
+        env:
+          TEST_SHA: ${{ matrix.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$TEST_SHA"
+          bash .github/scripts/ensure-maven-wrapper.sh
+      - name: Confirm the same regression test fails on the original code
+        if: matrix.version == 'baseline'
+        run: |
+          git show 30c794124c13dce6142a8352a63d317d6a4c45d3:shenyu-plugin/shenyu-plugin-metrics/src/test/java/org/apache/shenyu/plugin/metrics/prometheus/PrometheusMetricsServiceTest.java > shenyu-plugin/shenyu-plugin-metrics/src/test/java/org/apache/shenyu/plugin/metrics/prometheus/PrometheusMetricsServiceTest.java
+          if bash .github/scripts/maven-with-retry.sh ./mvnw -B -ntp -pl shenyu-plugin/shenyu-plugin-metrics -am -Dtest='PrometheusMetricsServiceTest#testRestartPreservesSharedCollectors' -Dsurefire.failIfNoSpecifiedTests=false test > "$RUNNER_TEMP/baseline.log" 2>&1; then
+            cat "$RUNNER_TEMP/baseline.log"
+            echo "Expected the original code to fail the restart test."
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/baseline.log"
+          grep -F "Exporter restart removed an application collector" "$RUNNER_TEMP/baseline.log"
+          grep -E "Tests run: 1, Failures: 1, Errors: 0, Skipped: 0" "$RUNNER_TEMP/baseline.log"
+      - name: Verify Prometheus tests and affected reactor checks
+        if: matrix.version == 'candidate'
+        run: |
+          bash .github/scripts/maven-with-retry.sh ./mvnw -B -ntp -pl shenyu-plugin/shenyu-plugin-metrics -am -Dtest='Prometheus*Test' -Dsurefire.failIfNoSpecifiedTests=false -Dmaven.javadoc.skip=true verify
+          test -f shenyu-plugin/shenyu-plugin-metrics/target/surefire-reports/TEST-org.apache.shenyu.plugin.metrics.prometheus.PrometheusMetricsServiceTest.xml
+          grep -F 'name="testRestartPreservesSharedCollectors"' shenyu-plugin/shenyu-plugin-metrics/target/surefire-reports/TEST-org.apache.shenyu.plugin.metrics.prometheus.PrometheusMetricsServiceTest.xml
