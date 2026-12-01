@@ -35,6 +35,7 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -58,7 +59,7 @@ public final class PrometheusMetricsService implements MetricsService {
     
     @Override
     public void stop() {
-        if (server != null) {
+        if (Objects.nonNull(server)) {
             server.close();
             server = null;
         }
