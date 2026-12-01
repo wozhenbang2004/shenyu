@@ -15,7 +15,7 @@ jobs:
           - version: baseline
             sha: 113daf743321b27a120e4a144b6848ed9e4b5dbf
           - version: candidate
-            sha: 0fa9900eea7415ae3bbb9bcb302424ba8dcbd2a2
+            sha: 3d114435d27b1494b34529a06aa03c1e169cae01
     steps:
       - uses: actions/checkout@v4
         with:
@@ -182,6 +182,7 @@ jobs:
                       ("bounded named", r"^/orders/(?<id>[0-9]{4})$", "/items/${id}", (200, "/items/1234")),
                       ("legacy template", "/orders/{id}", "/legacy/{id}", (200, "/legacy/1234")),
                       ("legacy dollar", "/orders/{id}", "/items/${id}", (200, "/items/$1234")),
+                      ("bare named placeholder", r"^/orders/(?<id>[0-9]{4})$", "/items/{id}", (404, "/1234")),
                   ]
                   rule_id = None
                   for name, regex, replacement, expected in runs:
@@ -232,6 +233,9 @@ jobs:
           PYTHON
           set -o pipefail
           python3 -u verification/probe.py "$TEST_VERSION" | tee verification/result.log
+          docker logs probe-gateway > verification/gateway.log 2>&1
+          grep -F "failed to rewrite the uri [/orders/1234]" verification/gateway.log | grep -F "replace: /items/{id}"
+          grep -F "StringIndexOutOfBoundsException" verification/gateway.log
       - name: Retain application logs
         if: always()
         run: |
