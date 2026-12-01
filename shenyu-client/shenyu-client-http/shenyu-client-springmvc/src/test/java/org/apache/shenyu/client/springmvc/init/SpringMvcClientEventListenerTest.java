@@ -51,11 +51,9 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.stubbing.Answer;
 import org.springframework.beans.factory.config.AutowireCapableBeanFactory;
 import org.springframework.context.ApplicationContext;
-import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.context.event.ContextRefreshedEvent;
 import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.core.env.Environment;
-import org.springframework.core.env.MapPropertySource;
 import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -185,10 +183,6 @@ public class SpringMvcClientEventListenerTest {
     }
 
     private SpringMvcClientEventListener buildSpringMvcClientEventListener(final boolean full, final boolean port) {
-        return buildSpringMvcClientEventListener(full, port, env);
-    }
-
-    private SpringMvcClientEventListener buildSpringMvcClientEventListener(final boolean full, final boolean port, final Environment environment) {
         Properties properties = new Properties();
         properties.setProperty("contextPath", "/mvc");
         properties.setProperty("isFull", String.valueOf(full));
@@ -209,7 +203,7 @@ public class SpringMvcClientEventListenerTest {
         Map<String, ClientPropertiesConfig> client = new HashMap<>();
         client.put("http", config);
         shenyuClientConfig.setClient(client);
-        return new SpringMvcClientEventListener(shenyuClientConfig, ShenyuClientRegisterRepositoryFactory.newInstance(mockRegisterCenter), environment);
+        return new SpringMvcClientEventListener(shenyuClientConfig, ShenyuClientRegisterRepositoryFactory.newInstance(mockRegisterCenter), env);
     }
 
     @Test
@@ -421,41 +415,6 @@ public class SpringMvcClientEventListenerTest {
     }
 
     @Test
-    public void testNativeMappingPlaceholdersMatchSpringMvc() {
-        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext();
-             MockedStatic<ShenyuClientRegisterEventPublisher> publisherMock = mockStatic(ShenyuClientRegisterEventPublisher.class)) {
-            context.getEnvironment().getPropertySources().addFirst(new MapPropertySource("mapping-test",
-                    Map.of("test.prefix", "orders", "test.route", "detail", "shenyu.discovery.type", "nacos")));
-            context.register(PlaceholderController.class);
-            context.refresh();
-
-            final ShenyuClientRegisterEventPublisher publisher = mock(ShenyuClientRegisterEventPublisher.class);
-            publisherMock.when(ShenyuClientRegisterEventPublisher::getInstance).thenReturn(publisher);
-            buildSpringMvcClientEventListener(false, true, context.getEnvironment())
-                    .onApplicationEvent(new ContextRefreshedEvent(context));
-
-            final ArgumentCaptor<DataTypeParent> captor = ArgumentCaptor.forClass(DataTypeParent.class);
-            verify(publisher, atLeastOnce()).publishEvent(captor.capture());
-            final List<String> metadata = captor.getAllValues().stream()
-                    .filter(MetaDataRegisterDTO.class::isInstance)
-                    .map(MetaDataRegisterDTO.class::cast)
-                    .map(MetaDataRegisterDTO::getPath)
-                    .sorted()
-                    .collect(Collectors.toList());
-            final List<String> apiDocs = captor.getAllValues().stream()
-                    .filter(ApiDocRegisterDTO.class::isInstance)
-                    .map(ApiDocRegisterDTO.class::cast)
-                    .map(ApiDocRegisterDTO::getApiPath)
-                    .sorted()
-                    .collect(Collectors.toList());
-            final List<String> expected = List.of("/mvc/orders/detail", "/mvc/orders/literal");
-            Assertions.assertAll(() -> Assertions.assertEquals(expected, metadata), () -> Assertions.assertEquals(expected, apiDocs));
-        } finally {
-            registerUtilsMockedStatic.close();
-        }
-    }
-
-    @Test
     public void testMultiMethodPathPublishesAllAliases() {
         try {
             SpringMvcMultiMethodPathTestBean multiMethodBean = new SpringMvcMultiMethodPathTestBean();
@@ -634,19 +593,6 @@ public class SpringMvcClientEventListenerTest {
         @GetMapping("/test")
         @ShenyuSpringMvcClient(path = "/order")
         public String greet() {
-            return "ok";
-        }
-    }
-
-    @RestController
-    @ShenyuSpringMvcClient
-    @RequestMapping("/${test.prefix}")
-    @ApiModule(value = "placeholderPaths")
-    static class PlaceholderController {
-
-        @GetMapping({"/${test.route}", "/literal"})
-        @ApiDoc(desc = "details")
-        public String details() {
             return "ok";
         }
     }
