@@ -1,0 +1,55 @@
+name: Package runnable ShenYu distributions
+on:
+  push:
+    branches: ['ci-test/shenyu-runnable-distributions-20261201']
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    name: Package ${{ matrix.case.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        case:
+          - name: baseline-admin
+            sha: 65105b21561350338aeda2e60d4752146f291781
+            distribution: admin
+          - name: swagger-admin
+            sha: 2dae441cb6ff0be132532fb3201e7fd8b4fca61a
+            distribution: admin
+          - name: baseline-gateway
+            sha: 65105b21561350338aeda2e60d4752146f291781
+            distribution: bootstrap
+          - name: rpc-gateway
+            sha: c5975d4b73d66687b98cda6f8f1f91bdfa34ea24
+            distribution: bootstrap
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.case.sha }}
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = "${{ matrix.case.sha }}"
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: temurin
+      - run: bash .github/scripts/ensure-maven-wrapper.sh
+      - name: Package the official runnable distribution; not a test
+        run: ./mvnw -B -ntp -am -pl 'shenyu-dist/shenyu-${{ matrix.case.distribution }}-dist' -Prelease -DskipTests -Dmaven.javadoc.skip=true clean package
+      - name: Collect identified assembly
+        run: |
+          mkdir -p /tmp/shenyu-dist-packet
+          git rev-parse HEAD > /tmp/shenyu-dist-packet/SOURCE_SHA
+          find 'shenyu-dist/shenyu-${{ matrix.case.distribution }}-dist/target' -maxdepth 1 -type f -name '*.tar.gz' -exec cp -t /tmp/shenyu-dist-packet -- {} +
+          shopt -s nullglob
+          files=(/tmp/shenyu-dist-packet/*.tar.gz)
+          test "${#files[@]}" -ge 1
+          for f in "${files[@]}"; do tar -tzf "$f" > "$f.files"; grep -q '/lib/.*\.jar$' "$f.files"; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: distribution-${{ matrix.case.name }}
+          path: /tmp/shenyu-dist-packet/
+          if-no-files-found: error
+          retention-days: 3

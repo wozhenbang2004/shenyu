@@ -63,7 +63,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.stream.Collectors;
 
-import static org.apache.shenyu.common.constant.Constants.PATH_SEPARATOR;
 import static org.apache.shenyu.common.constant.Constants.SYS_DEFAULT_NAMESPACE_ID;
 
 /**
@@ -313,8 +312,7 @@ public class SwaggerImportServiceImpl implements SwaggerImportService {
     
     private UpstreamInstance createVirtualInstance(final SwaggerImportRequest request) {
         UpstreamInstance instance = new UpstreamInstance();
-        final String projectName = request.getProjectName();
-        instance.setContextPath(projectName.startsWith(PATH_SEPARATOR) ? projectName : PATH_SEPARATOR + projectName);
+        instance.setContextPath(request.getProjectName());
         
         // Try to parse IP and port from URL
         try {
