@@ -1,0 +1,41 @@
+name: Verify MVC property mappings
+on:
+  push:
+    branches: [verify/shenyu-mvc-properties-20261202]
+permissions:
+  contents: read
+jobs:
+  scoped:
+    if: github.repository == 'wozhenbang2004/shenyu'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        java: ['17', '21']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 3f84f8c28d5888a0b73d0c4d2e0e31b433308b62
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+          cache: maven
+      - name: Verify source and run the affected Maven reactor
+        run: |
+          test "$(git rev-parse HEAD)" = "3f84f8c28d5888a0b73d0c4d2e0e31b433308b62"
+          bash .github/scripts/ensure-maven-wrapper.sh
+          bash .github/scripts/maven-with-retry.sh ./mvnw -B -ntp -pl :shenyu-client-core,:shenyu-client-springmvc,:shenyu-client-websocket -am verify -Dmaven.javadoc.skip=true
+      - name: Record relevant Surefire results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: surefire-jdk-${{ matrix.java }}
+          path: |
+            shenyu-client/shenyu-client-core/target/surefire-reports/TEST-*.xml
+            shenyu-client/shenyu-client-http/shenyu-client-springmvc/target/surefire-reports/TEST-*.xml
+            shenyu-client/shenyu-client-websocket/target/surefire-reports/TEST-*.xml
+          if-no-files-found: warn
+          retention-days: 7
