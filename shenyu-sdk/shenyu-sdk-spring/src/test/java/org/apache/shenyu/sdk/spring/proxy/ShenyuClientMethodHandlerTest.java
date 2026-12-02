@@ -94,6 +94,19 @@ public class ShenyuClientMethodHandlerTest extends AbstractProxyTest {
         }
     }
 
+    @Test
+    public void preservesReturnTypeOverriddenByACustomContract() throws Exception {
+        final RequestTemplate template = new RequestTemplate();
+        template.setMethod(GenericClient.class.getMethod("value"));
+        template.setReturnType(Integer.class);
+        template.setHttpMethod(ShenyuRequest.HttpMethod.GET);
+        template.setUrl("http://localhost/test");
+        template.setParamMetadataList(Collections.emptyList());
+        final ShenyuClientMethodHandler handler = new ShenyuClientMethodHandler(null, template,
+                request -> new ShenyuResponse(200, "", Collections.emptyMap(), "42", request), Collections.emptyMap(), StringClient.class);
+        assertEquals(42, handler.invoke(new Object[0]));
+    }
+
     private Object invokeWithStatus(final int status, final Class<?> returnType) throws IOException {
         final RequestTemplate template = new RequestTemplate();
         template.setHttpMethod(ShenyuRequest.HttpMethod.GET);
@@ -117,6 +130,14 @@ public class ShenyuClientMethodHandlerTest extends AbstractProxyTest {
         final ShenyuRequest request = ShenyuRequest.create(ShenyuRequest.HttpMethod.GET, "http://localhost/test",
                 new HashMap<>(), "", "test", new RequestTemplate());
         return new ShenyuResponse(status, HttpStatus.valueOf(status).getReasonPhrase(), Collections.emptyMap(), body, request);
+    }
+
+    private interface GenericClient<T> {
+
+        T value();
+    }
+
+    private interface StringClient extends GenericClient<String> {
     }
 
 }

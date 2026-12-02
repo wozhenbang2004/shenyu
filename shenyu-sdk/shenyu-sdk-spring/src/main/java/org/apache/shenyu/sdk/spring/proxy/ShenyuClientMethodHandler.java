@@ -17,6 +17,8 @@
 
 package org.apache.shenyu.sdk.spring.proxy;
 
+import com.fasterxml.jackson.databind.JavaType;
+import com.fasterxml.jackson.databind.type.TypeFactory;
 import org.apache.shenyu.common.utils.JsonUtils;
 import org.apache.shenyu.sdk.core.ShenyuRequest;
 import org.apache.shenyu.sdk.core.ShenyuResponse;
@@ -37,7 +39,7 @@ import org.springframework.web.client.HttpClientErrorException;
 import java.io.IOException;
 import java.lang.annotation.Annotation;
 import java.lang.reflect.Method;
-import java.lang.reflect.ParameterizedType;
+import java.lang.reflect.Type;
 import java.util.Map;
 import java.util.Objects;
 
@@ -56,14 +58,25 @@ public class ShenyuClientMethodHandler {
 
     private final Map<Class<? extends Annotation>, AnnotatedParameterProcessor> annotatedArgumentProcessors;
 
+    private final Class<?> apiClass;
+
     public ShenyuClientMethodHandler(final ShenyuClient shenyuClient,
                                      final RequestTemplate requestTemplate,
                                      final ShenyuSdkClient shenyuHttpClient,
                                      final Map<Class<? extends Annotation>, AnnotatedParameterProcessor> annotatedArgumentProcessors) {
+        this(shenyuClient, requestTemplate, shenyuHttpClient, annotatedArgumentProcessors, null);
+    }
+
+    ShenyuClientMethodHandler(final ShenyuClient shenyuClient,
+                             final RequestTemplate requestTemplate,
+                             final ShenyuSdkClient shenyuHttpClient,
+                             final Map<Class<? extends Annotation>, AnnotatedParameterProcessor> annotatedArgumentProcessors,
+                             final Class<?> apiClass) {
         this.shenyuClient = shenyuClient;
         this.requestTemplate = requestTemplate;
         this.shenyuHttpClient = shenyuHttpClient;
         this.annotatedArgumentProcessors = annotatedArgumentProcessors;
+        this.apiClass = apiClass;
     }
 
     /**
@@ -83,8 +96,10 @@ public class ShenyuClientMethodHandler {
         if (Objects.isNull(shenyuResponse)) {
             return null;
         }
+        final Type responseType = resolveResponseType(returnType);
+        final Class<?> responseClass = responseType instanceof JavaType javaType ? javaType.getRawClass() : returnType;
         // the raw ShenyuResponse return type is an explicit escape hatch: hand the response back untouched
-        if (ShenyuResponse.class == returnType) {
+        if (ShenyuResponse.class == responseClass) {
             return shenyuResponse;
         }
         final HttpStatusCode status = HttpStatusCode.valueOf(shenyuResponse.getStatus());
@@ -92,18 +107,26 @@ public class ShenyuClientMethodHandler {
             log.warn("handlerResponse http status warn shenyuResponse {}", JsonUtils.toJson(shenyuResponse));
             throw new HttpClientErrorException(status);
         }
-        if (String.class == returnType && StringUtils.hasLength(shenyuResponse.getBody()) && hasPlainTextContentType(shenyuResponse)) {
+        if (String.class == responseClass && StringUtils.hasLength(shenyuResponse.getBody()) && hasPlainTextContentType(shenyuResponse)) {
             return shenyuResponse.getBody();
         }
-        if (void.class == returnType || !StringUtils.hasText(shenyuResponse.getBody())) {
+        if (void.class == responseClass || !StringUtils.hasText(shenyuResponse.getBody())) {
             return null;
         }
+        return JsonUtils.jsonToObject(shenyuResponse.getBody(), responseType);
+    }
+
+    private Type resolveResponseType(final Class<?> returnType) {
         final Method method = requestTemplate.getMethod();
-        if (Objects.nonNull(method) && method.getReturnType() == returnType
-                && method.getGenericReturnType() instanceof ParameterizedType genericReturnType) {
-            return JsonUtils.jsonToObject(shenyuResponse.getBody(), genericReturnType);
+        if (Objects.isNull(method) || method.getReturnType() != returnType) {
+            return returnType;
         }
-        return JsonUtils.jsonToObject(shenyuResponse.getBody(), returnType);
+        if (Objects.isNull(apiClass)) {
+            return method.getGenericReturnType();
+        }
+        final TypeFactory types = TypeFactory.defaultInstance();
+        final JavaType declaringType = types.constructType(apiClass).findSuperType(method.getDeclaringClass());
+        return types.resolveMemberType(method.getGenericReturnType(), declaringType.getBindings());
     }
 
     private boolean hasPlainTextContentType(final ShenyuResponse response) {

@@ -83,6 +83,30 @@ class ShenyuClientHttpStatusTest {
 
     @ParameterizedTest
     @EnumSource(Transport.class)
+    void resolvesInheritedReturnTypesAgainstTheClientInterface(final Transport transport) throws Exception {
+        withProxy(transport, context -> {
+            final InheritedItemClient client = context.getBean(InheritedItemClient.class);
+            assertAll(
+                    () -> assertEquals(new Item("sample"), client.item()),
+                    () -> assertEquals(new Item("sample"), client.items().get(0)),
+                    () -> assertEquals(new Item("sample"), client.groups().get("group").get(0)),
+                    () -> assertEquals(new Item("sample"), client.array()[0]),
+                    () -> assertEquals(new Item("sample"), context.getBean(InheritedListClient.class).value().get(0)));
+        });
+    }
+
+    @ParameterizedTest
+    @EnumSource(Transport.class)
+    void resolvesInheritedTextAndRawResponseTypes(final Transport transport) throws Exception {
+        withProxy(transport, context -> {
+            assertAll(
+                    () -> assertEquals(TEXT, context.getBean(InheritedTextClient.class).text()),
+                    () -> assertEquals(ORIGIN_TIMEOUT, context.getBean(InheritedResponseClient.class).response().getStatus()));
+        });
+    }
+
+    @ParameterizedTest
+    @EnumSource(Transport.class)
     void preservesStatusInFallbackFactoryCause(final Transport transport) throws Exception {
         withProxy(transport, context -> {
             assertEquals(FALLBACK_RESULT, context.getBean(FallbackStatusClient.class).readTimeout());
@@ -268,6 +292,58 @@ class ShenyuClientHttpStatusTest {
     }
 
     public record Item(String name) {
+    }
+
+    public interface GenericItemClient<T> {
+
+        @GetMapping("/item")
+        T item();
+
+        @GetMapping("/items")
+        List<T> items();
+
+        @GetMapping("/item-groups")
+        Map<String, List<T>> groups();
+
+        @GetMapping("/items")
+        T[] array();
+    }
+
+    public interface ItemClientBase<T> extends GenericItemClient<T> {
+    }
+
+    @ShenyuClient(name = "inherited-item-client", url = "${sdk.status.test.url}")
+    public interface InheritedItemClient extends ItemClientBase<Item> {
+    }
+
+    public interface GenericValueClient<T> {
+
+        @GetMapping("/items")
+        T value();
+    }
+
+    @ShenyuClient(name = "inherited-list-client", url = "${sdk.status.test.url}")
+    public interface InheritedListClient extends GenericValueClient<List<Item>> {
+    }
+
+    public interface GenericTextClient<T> {
+
+        @GetMapping("/text")
+        T text();
+    }
+
+    @ShenyuClient(name = "inherited-text-client", url = "${sdk.status.test.url}")
+    public interface InheritedTextClient extends GenericTextClient<String> {
+    }
+
+    public interface GenericResponseClient<T> {
+
+        @GetMapping("/timeout")
+        T response();
+    }
+
+    @ShenyuClient(name = "inherited-response-client", url = "${sdk.status.test.url}")
+    public interface InheritedResponseClient extends GenericResponseClient<ShenyuResponse> {
     }
 
     @ShenyuClient(name = "fallback-status-client", url = "${sdk.status.test.url}", fallbackFactory = StatusFallbackFactory.class)
