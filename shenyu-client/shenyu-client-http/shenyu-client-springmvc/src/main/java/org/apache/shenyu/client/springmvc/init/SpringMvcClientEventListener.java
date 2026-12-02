@@ -37,6 +37,7 @@ import org.javatuples.Sextet;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationContext;
+import org.springframework.context.EmbeddedValueResolverAware;
 import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.core.annotation.AnnotationUtils;
 import org.springframework.core.env.Environment;
@@ -44,6 +45,7 @@ import org.springframework.lang.NonNull;
 import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Controller;
 import org.springframework.util.ReflectionUtils;
+import org.springframework.util.StringValueResolver;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.util.UriComponentsBuilder;
@@ -64,7 +66,8 @@ import java.util.stream.Stream;
 /**
  * The type Shenyu spring mvc client event listener.
  */
-public class SpringMvcClientEventListener extends AbstractContextRefreshedEventListener<Object, ShenyuSpringMvcClient> {
+public class SpringMvcClientEventListener extends AbstractContextRefreshedEventListener<Object, ShenyuSpringMvcClient>
+        implements EmbeddedValueResolverAware {
 
     private static final Logger LOG = LoggerFactory.getLogger(SpringMvcClientEventListener.class);
 
@@ -77,6 +80,8 @@ public class SpringMvcClientEventListener extends AbstractContextRefreshedEventL
     private final boolean addPrefixed;
 
     private final Environment env;
+
+    private StringValueResolver embeddedValueResolver = value -> value;
 
     /**
      * Instantiates a new context refreshed event listener.
@@ -97,6 +102,11 @@ public class SpringMvcClientEventListener extends AbstractContextRefreshedEventL
                 Boolean.FALSE.toString()));
         mappingAnnotation.add(ShenyuSpringMvcClient.class);
         mappingAnnotation.add(RequestMapping.class);
+    }
+
+    @Override
+    public void setEmbeddedValueResolver(final StringValueResolver resolver) {
+        this.embeddedValueResolver = resolver;
     }
 
     @Override
@@ -203,11 +213,11 @@ public class SpringMvcClientEventListener extends AbstractContextRefreshedEventL
                 return paths;
             }
         }
-        RequestMapping requestMapping = AnnotationUtils.findAnnotation(clazz, RequestMapping.class);
+        RequestMapping requestMapping = AnnotatedElementUtils.findMergedAnnotation(clazz, RequestMapping.class);
         if (Objects.nonNull(requestMapping) && ArrayUtils.isNotEmpty(requestMapping.path())) {
-            List<String> paths = Arrays.stream(requestMapping.path())
-                    .filter(StringUtils::isNotBlank)
-                    .map(p -> formatPath(String.format("%s/%s", rootPath, p)))
+            List<String> paths = resolveNativePaths(requestMapping.path()).stream()
+                    .map(path -> path.isEmpty() ? formatPath(rootPath) : (rootPath + PATH_SEPARATOR + path).replaceAll("/+", PATH_SEPARATOR))
+                    .distinct()
                     .collect(Collectors.toList());
             if (!paths.isEmpty()) {
                 return paths;
@@ -276,11 +286,7 @@ public class SpringMvcClientEventListener extends AbstractContextRefreshedEventL
         if (!annotationPaths.isEmpty()) {
             return joinAll(contextPath, superPath, annotationPaths);
         }
-        final List<String> nativePaths = getPathListByMethod(method);
-        if (!nativePaths.isEmpty()) {
-            return joinAll(contextPath, superPath, nativePaths);
-        }
-        return Collections.singletonList(pathJoin(contextPath, superPath));
+        return joinAll(contextPath, superPath, getPathListByMethod(method));
     }
 
     String buildApiPathFromRequestMapping(final Method method, final String superPath) {
@@ -296,16 +302,21 @@ public class SpringMvcClientEventListener extends AbstractContextRefreshedEventL
      */
     protected List<String> buildApiPathsFromRequestMapping(final Method method, final String superPath) {
         final String contextPath = getContextPath();
-        final List<String> nativePaths = getPathListByMethod(method);
-        if (!nativePaths.isEmpty()) {
-            return joinAll(contextPath, superPath, nativePaths);
-        }
-        return Collections.singletonList(pathJoin(contextPath, superPath));
+        return joinAll(contextPath, superPath, getPathListByMethod(method));
+    }
+
+    @Override
+    protected List<String> buildApiDocPaths(final String contextPath, final String superPath, final String[] values) {
+        return joinAll(contextPath, superPath, resolveNativePaths(values));
     }
 
     private List<String> joinAll(final String contextPath, final String superPath, final List<String> paths) {
+        if (paths.isEmpty()) {
+            return Collections.singletonList(pathJoin(contextPath, superPath));
+        }
         return paths.stream()
-                .map(path -> pathJoin(contextPath, superPath, path))
+                .map(path -> path.isEmpty() ? pathJoin(contextPath, superPath) : pathJoin(contextPath, superPath, path))
+                .distinct()
                 .collect(Collectors.toList());
     }
 
@@ -315,12 +326,24 @@ public class SpringMvcClientEventListener extends AbstractContextRefreshedEventL
 
     private List<String> getPathListByMethod(@NonNull final Method method) {
         for (Class<? extends Annotation> mapping : mappingAnnotation) {
-            final List<String> paths = getPathListByAnnotation(AnnotatedElementUtils.findMergedAnnotation(method, mapping));
+            final Annotation annotation = AnnotatedElementUtils.findMergedAnnotation(method, mapping);
+            if (annotation instanceof RequestMapping) {
+                return resolveNativePaths(((RequestMapping) annotation).value());
+            }
+            final List<String> paths = getPathListByAnnotation(annotation);
             if (!paths.isEmpty()) {
                 return paths;
             }
         }
         return Collections.emptyList();
+    }
+
+    private List<String> resolveNativePaths(final String[] paths) {
+        // Spring treats a single blank mapping as empty, but preserves spaces alongside other aliases.
+        return Arrays.stream(paths)
+                .map(embeddedValueResolver::resolveStringValue)
+                .map(path -> paths.length == 1 ? StringUtils.defaultIfBlank(path, "") : StringUtils.defaultString(path))
+                .collect(Collectors.toList());
     }
 
     private List<String> getPathListByAnnotation(@Nullable final Annotation annotation) {

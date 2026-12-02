@@ -66,6 +66,7 @@ import java.util.Optional;
 import java.util.Properties;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -257,8 +258,7 @@ public abstract class AbstractContextRefreshedEventListener<T, A extends Annotat
         List<ApiDocRegisterDTO> list = Lists.newArrayList();
         for (String rawPath : superPaths) {
             String superPath = rawPath.contains("*") ? rawPath.substring(0, rawPath.lastIndexOf("/")) : rawPath;
-            for (String value : value0) {
-                String apiPath = pathJoin(contextPath, superPath, value);
+            for (String apiPath : buildApiDocPaths(contextPath, superPath, value0)) {
                 ApiHttpMethodEnum[] value3 = sextet.getValue3();
                 for (ApiHttpMethodEnum apiHttpMethodEnum : value3) {
                     String documentJson = buildDocumentJson(pairs.getRight(), apiPath, method, sextet.getValue4());
@@ -285,6 +285,10 @@ public abstract class AbstractContextRefreshedEventListener<T, A extends Annotat
             }
         }
         return list;
+    }
+
+    protected List<String> buildApiDocPaths(final String contextPath, final String superPath, final String[] values) {
+        return Arrays.stream(values).map(value -> pathJoin(contextPath, superPath, value)).collect(Collectors.toList());
     }
 
     private String buildExtJson(final Method method) {

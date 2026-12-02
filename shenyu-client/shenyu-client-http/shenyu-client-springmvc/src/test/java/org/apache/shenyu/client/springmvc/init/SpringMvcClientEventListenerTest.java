@@ -51,9 +51,13 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.stubbing.Answer;
 import org.springframework.beans.factory.config.AutowireCapableBeanFactory;
 import org.springframework.context.ApplicationContext;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.context.event.ContextRefreshedEvent;
+import org.springframework.context.support.PropertySourcesPlaceholderConfigurer;
+import org.springframework.core.annotation.AliasFor;
 import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.core.env.Environment;
+import org.springframework.core.env.MapPropertySource;
 import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -61,6 +65,10 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.lang.annotation.ElementType;
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+import java.lang.annotation.Target;
 import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.Collections;
@@ -71,6 +79,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -183,6 +192,10 @@ public class SpringMvcClientEventListenerTest {
     }
 
     private SpringMvcClientEventListener buildSpringMvcClientEventListener(final boolean full, final boolean port) {
+        return buildSpringMvcClientEventListener(full, port, env);
+    }
+
+    private SpringMvcClientEventListener buildSpringMvcClientEventListener(final boolean full, final boolean port, final Environment environment) {
         Properties properties = new Properties();
         properties.setProperty("contextPath", "/mvc");
         properties.setProperty("isFull", String.valueOf(full));
@@ -203,7 +216,7 @@ public class SpringMvcClientEventListenerTest {
         Map<String, ClientPropertiesConfig> client = new HashMap<>();
         client.put("http", config);
         shenyuClientConfig.setClient(client);
-        return new SpringMvcClientEventListener(shenyuClientConfig, ShenyuClientRegisterRepositoryFactory.newInstance(mockRegisterCenter), env);
+        return new SpringMvcClientEventListener(shenyuClientConfig, ShenyuClientRegisterRepositoryFactory.newInstance(mockRegisterCenter), environment);
     }
 
     @Test
@@ -414,6 +427,52 @@ public class SpringMvcClientEventListenerTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testNativeMappingPlaceholdersUseSpringValueResolver(final boolean localOverride) {
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext();
+             MockedStatic<ShenyuClientRegisterEventPublisher> publisherMock = mockStatic(ShenyuClientRegisterEventPublisher.class)) {
+            context.getEnvironment().getPropertySources().addFirst(new MapPropertySource("mapping-test",
+                    Map.of("test.prefix", "orders", "test.route", "detail", "shenyu.discovery.type", "nacos")));
+            if (localOverride) {
+                final Properties overrides = new Properties();
+                overrides.setProperty("test.prefix", "override");
+                overrides.setProperty("test.nullable", " ");
+                final PropertySourcesPlaceholderConfigurer configurer = new PropertySourcesPlaceholderConfigurer();
+                configurer.setLocalOverride(true);
+                configurer.setProperties(overrides);
+                configurer.setEnvironment(context.getEnvironment());
+                context.addBeanFactoryPostProcessor(configurer);
+            }
+            context.register(PlaceholderController.class, IndexMapping.class, NullableClassMapping.class, NullableMethodMapping.class);
+            context.registerBean(SpringMvcClientEventListener.class, () -> buildSpringMvcClientEventListener(false, true, context.getEnvironment()));
+            final ShenyuClientRegisterEventPublisher publisher = mock(ShenyuClientRegisterEventPublisher.class);
+            publisherMock.when(ShenyuClientRegisterEventPublisher::getInstance).thenReturn(publisher);
+            context.refresh();
+
+            final ArgumentCaptor<DataTypeParent> captor = ArgumentCaptor.forClass(DataTypeParent.class);
+            verify(publisher, atLeastOnce()).publishEvent(captor.capture());
+            final List<String> metadata = captor.getAllValues().stream()
+                    .filter(MetaDataRegisterDTO.class::isInstance)
+                    .map(MetaDataRegisterDTO.class::cast)
+                    .map(MetaDataRegisterDTO::getPath)
+                    .sorted()
+                    .collect(Collectors.toList());
+            final List<String> apiDocs = captor.getAllValues().stream()
+                    .filter(ApiDocRegisterDTO.class::isInstance)
+                    .map(ApiDocRegisterDTO.class::cast)
+                    .map(ApiDocRegisterDTO::getApiPath)
+                    .sorted()
+                    .collect(Collectors.toList());
+            final String prefix = localOverride ? "/mvc/override" : "/mvc/orders";
+            final List<String> expected = Stream.of("/mvc/", "/mvc/detail", "/mvc/literal", prefix, prefix + "/detail", prefix + "/literal", prefix + "/index",
+                    "/mvc/tail/", "/mvc/tail/detail", "/mvc/tail/literal", "/mvc/null-class", "/mvc/null-method").sorted().collect(Collectors.toList());
+            Assertions.assertAll(() -> Assertions.assertEquals(expected, metadata), () -> Assertions.assertEquals(expected, apiDocs));
+        } finally {
+            registerUtilsMockedStatic.close();
+        }
+    }
+
     @Test
     public void testMultiMethodPathPublishesAllAliases() {
         try {
@@ -593,6 +652,66 @@ public class SpringMvcClientEventListenerTest {
         @GetMapping("/test")
         @ShenyuSpringMvcClient(path = "/order")
         public String greet() {
+            return "ok";
+        }
+    }
+
+    @Target(ElementType.TYPE)
+    @Retention(RetentionPolicy.RUNTIME)
+    @RequestMapping
+    @interface ShopRoutes {
+        @AliasFor(annotation = RequestMapping.class, attribute = "path")
+        String[] value() default {};
+    }
+
+    @RestController
+    @ShenyuSpringMvcClient
+    @ShopRoutes({"/${test.prefix}", "/${test.prefix:orders}", "${test.optional:}", "/tail/"})
+    @ApiModule(value = "placeholderPaths")
+    static class PlaceholderController {
+
+        @GetMapping({"${test.route}", "/detail", "/literal", "${test.optional:}"})
+        @ApiDoc(desc = "details")
+        public String details() {
+            return "ok";
+        }
+    }
+
+    @RestController
+    @ShenyuSpringMvcClient
+    @ShopRoutes("/${test.prefix}/index")
+    @ApiModule(value = "index")
+    static class IndexMapping {
+
+        @GetMapping
+        @ApiDoc(desc = "index")
+        public String index() {
+            return "ok";
+        }
+    }
+
+    @RestController
+    @ShenyuSpringMvcClient
+    @RequestMapping("${test.nullable:#{null}}")
+    @ApiModule(value = "nullableClass")
+    static class NullableClassMapping {
+
+        @GetMapping("/null-class")
+        @ApiDoc(desc = "class mapping")
+        public String get() {
+            return "ok";
+        }
+    }
+
+    @RestController
+    @ShenyuSpringMvcClient
+    @RequestMapping("/null-method")
+    @ApiModule(value = "nullableMethod")
+    static class NullableMethodMapping {
+
+        @GetMapping("${test.nullable:#{null}}")
+        @ApiDoc(desc = "method mapping")
+        public String get() {
             return "ok";
         }
     }
