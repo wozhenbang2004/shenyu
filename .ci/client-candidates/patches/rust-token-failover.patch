@@ -1,0 +1,132 @@
+From cee911c9cd65af0fa569c7964fd1dee2b21c6ccf Mon Sep 17 00:00:00 2001
+From: kayokoi Zhang <frickeo07629@gmail.com>
+Date: Thu, 3 Dec 2026 00:01:22 +0800
+Subject: [PATCH] fix (client) : continue token requests after an admin
+ failure.
+
+---
+ shenyu-client-rust/src/core.rs | 101 ++++++++++++++++++++++++++++++++-
+ 1 file changed, 98 insertions(+), 3 deletions(-)
+
+diff --git a/shenyu-client-rust/src/core.rs b/shenyu-client-rust/src/core.rs
+index 0ba9ce9..9fccf08 100644
+--- a/shenyu-client-rust/src/core.rs
++++ b/shenyu-client-rust/src/core.rs
+@@ -226,12 +226,16 @@ impl ShenyuClient {
+ 
+         let result = Err(ShenYuError::new(500, "Can't get register token".to_string()).into());
+         for url in &self.register_token_servers {
+-            let res_data: Value = ureq::get(url)
++            let res_data: Value = match ureq::get(url)
+                 .query_pairs(params)
+                 .call()
+                 .or_any_status()
+-                .map_err(|e| Error::new(ErrorKind::Other, format!("{e}")))?
+-                .into_json()?;
++                .map_err(|e| Error::new(ErrorKind::Other, format!("{e}")))
++                .and_then(ureq::Response::into_json)
++            {
++                Ok(data) => data,
++                Err(_) => continue,
++            };
+             match res_data
+                 .get("data")
+                 .and_then(|data| data.get("token"))
+@@ -504,3 +508,94 @@ impl ShenyuClient {
+         }
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::ShenyuClient;
++    use crate::config::ShenYuConfig;
++    use std::io::Error;
++    use tokio::io::{AsyncReadExt, AsyncWriteExt};
++    use tokio::net::TcpListener;
++
++    async fn token_from_servers(responses: &[Option<&'static str>]) -> Result<String, Error> {
++        let mut addresses = Vec::new();
++        let mut servers = Vec::new();
++        for body in responses.iter().copied() {
++            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
++            addresses.push(format!("http://{}", listener.local_addr().unwrap()));
++            servers.push(tokio::spawn(async move {
++                let (mut stream, _) = listener.accept().await.unwrap();
++                if let Some(body) = body {
++                    let mut request = [0; 1024];
++                    _ = stream.read(&mut request).await.unwrap();
++                    let response = format!(
++                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
++                        body.len()
++                    );
++                    stream.write_all(response.as_bytes()).await.unwrap();
++                }
++            }));
++        }
++        let mut config = ShenYuConfig::from_yaml_file("config.yml").unwrap();
++        config.register.servers = addresses.join(",");
++        let client = ShenyuClient {
++            headers: dashmap::DashMap::new(),
++            app_name: "failover-test".to_string(),
++            env: config,
++            host: Some("127.0.0.1".to_string()),
++            port: 9527,
++            namespace_ids: Vec::new(),
++            gateway_base_urls: Vec::new(),
++            register_meta_data_path_list: Vec::new(),
++            register_uri_list: Vec::new(),
++            register_token_servers: addresses
++                .iter()
++                .map(|url| format!("{url}{}", super::PLATFORM_LOGIN_SUFFIX))
++                .collect(),
++            register_discover_config_servers: Vec::new(),
++            register_offline_servers: Vec::new(),
++            uri_infos: Vec::new(),
++        };
++        let result = tokio::task::spawn_blocking(move || client.get_register_token())
++            .await
++            .unwrap();
++        for server in servers {
++            server.abort();
++        }
++        result
++    }
++
++    #[tokio::test]
++    async fn token_falls_back_after_transport_error() {
++        let token = token_from_servers(&[None, Some(r#"{"data":{"token":"next-token"}}"#)])
++            .await
++            .unwrap();
++        assert_eq!(token, "next-token");
++    }
++
++    #[tokio::test]
++    async fn token_falls_back_after_invalid_json() {
++        let token = token_from_servers(&[
++            Some("service unavailable"),
++            Some(r#"{"data":{"token":"next-token"}}"#),
++        ])
++        .await
++        .unwrap();
++        assert_eq!(token, "next-token");
++    }
++
++    #[tokio::test]
++    async fn token_keeps_existing_success_and_failure_behavior() {
++        let valid = Some(r#"{"data":{"token":"first-token"}}"#);
++        assert_eq!(token_from_servers(&[valid]).await.unwrap(), "first-token");
++        assert_eq!(
++            token_from_servers(&[Some(r#"{"data":null}"#), valid])
++                .await
++                .unwrap(),
++            "first-token"
++        );
++        assert!(token_from_servers(&[None, Some("bad response")])
++            .await
++            .is_err());
++    }
++}
+-- 
+2.56.1
+

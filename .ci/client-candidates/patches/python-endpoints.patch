@@ -1,0 +1,164 @@
+diff --git a/client/apache_shenyu_client/api.py b/client/apache_shenyu_client/api.py
+index d968188..8b8055a 100644
+--- a/client/apache_shenyu_client/api.py
++++ b/client/apache_shenyu_client/api.py
+@@ -67,6 +67,7 @@ class GatewayProxy(object):
+             self.register_uri_list = [_url + self.register_uri_suffix for _url in self.gateway_base_urls]
+             self.register_discovery_config_list = [_url + self.register_discovery_config_suffix for _url in
+                                                    self.gateway_base_urls]
++            self.register_offline_list = [_url + self.register_offline_suffix for _url in self.gateway_base_urls]
+         except SetUpGatewayExp as sue:
+             raise SetUpUriExp(app_name=GatewayConfig.uri.get("app_name"), msg=str(sue), env=self.env)
+ 
+@@ -272,15 +273,15 @@ class GatewayProxy(object):
+         json_data = {
+             "name": "default" + self.discovery_type,
+             "selectorName": self.context_path,
+-            "handler": {},
++            "handler": "{}",
+             "listenerNode": self.discovery_register_path,
+-            "serverList": self.register_servers,
++            "serverList": self.discovery_server_lists,
+             "discoveryType": self.discovery_type,
+             "pluginName": self.discovery_plugin_name,
+             "props": self.discovery_props
+         }
+         register_flag = False
+-        for _url in self.register_discovery_config_suffix:
++        for _url in self.register_discovery_config_list:
+             for _namespace in self.register_namespace_id:
+                 if not _namespace:
+                     continue
+@@ -322,7 +323,7 @@ class GatewayProxy(object):
+             "eventType": "OFFLINE"
+         }
+         register_flag = False
+-        for _url in self.register_offline_suffix:
++        for _url in self.register_offline_list:
+             for _namespace in self.register_namespace_id:
+                 if not _namespace:
+                     continue
+diff --git a/test/conftest.py b/test/conftest.py
+new file mode 100644
+index 0000000..4651f9b
+--- /dev/null
++++ b/test/conftest.py
+@@ -0,0 +1,71 @@
++# Licensed to the Apache Software Foundation (ASF) under one or more
++# contributor license agreements.  See the NOTICE file distributed with
++# this work for additional information regarding copyright ownership.
++# The ASF licenses this file to You under the Apache License, Version 2.0
++# (the "License"); you may not use this file except in compliance with
++# the License.  You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++import json
++from http.server import BaseHTTPRequestHandler, HTTPServer
++from threading import Thread
++
++import pytest
++
++from client.apache_shenyu_client.api import GatewayProxy
++from client.apache_shenyu_client.config import GatewayConfig
++
++
++@pytest.fixture
++def registration_server():
++    class Handler(BaseHTTPRequestHandler):
++        def do_GET(self):
++            self.send_response(200)
++            self.end_headers()
++            self.wfile.write(b'{"data":{"token":"test-token"}}')
++
++        def do_POST(self):
++            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
++            self.server.requests.append((self.path, body, self.headers["X-Access-Token"]))
++            self.send_response(200)
++            self.end_headers()
++            self.wfile.write(self.server.response)
++
++        def log_message(self, format, *args):
++            pass
++
++    server = HTTPServer(("127.0.0.1", 0), Handler)
++    server.requests = []
++    server.response = b"success"
++    thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
++    thread.start()
++    try:
++        yield server
++    finally:
++        server.shutdown()
++        thread.join()
++        server.server_close()
++
++
++@pytest.fixture
++def gateway_config(registration_server, monkeypatch):
++    port = registration_server.server_port
++    monkeypatch.setattr(GatewayConfig, "test", {"servers": "127.0.0.1", "port": port})
++    monkeypatch.setattr(GatewayConfig, "register", {
++        "register_type": "http",
++        "servers": "http://127.0.0.1:{}".format(port),
++        "namespace_id": "test-namespace",
++        "props": {"username": "admin", "password": "test-password"}
++    })
++
++
++@pytest.fixture
++def gateway_proxy(gateway_config):
++    return GatewayProxy()
+diff --git a/test/test_registration_endpoints.py b/test/test_registration_endpoints.py
+new file mode 100644
+index 0000000..d22b1e9
+--- /dev/null
++++ b/test/test_registration_endpoints.py
+@@ -0,0 +1,41 @@
++# Licensed to the Apache Software Foundation (ASF) under one or more
++# contributor license agreements.  See the NOTICE file distributed with
++# this work for additional information regarding copyright ownership.
++# The ASF licenses this file to You under the Apache License, Version 2.0
++# (the "License"); you may not use this file except in compliance with
++# the License.  You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++import pytest
++
++
++@pytest.mark.parametrize("method,path", [
++    ("register_discovery_config", "/shenyu-client/register-discoveryConfig"),
++    ("offline_register", "/shenyu-client/offline"),
++])
++@pytest.mark.parametrize("response,expected", [(b"success", True), (b"failure", False)])
++def test_registration_endpoint(gateway_proxy, registration_server, method, path, response, expected):
++    registration_server.response = response
++
++    result = getattr(gateway_proxy, method)()
++
++    assert len(registration_server.requests) == 1
++    request_path, body, token = registration_server.requests[0]
++    assert request_path == path
++    assert body["namespaceId"] == "test-namespace"
++    assert token == "test-token"
++    if method == "register_discovery_config":
++        assert body["handler"] == "{}"
++        assert body["serverList"] == "127.0.0.1:2181"
++        assert body["listenerNode"] == "/shenyu/discovery/http_example"
++        assert body["discoveryType"] == "zookeeper"
++    else:
++        assert body["eventType"] == "OFFLINE"
++    assert result is expected

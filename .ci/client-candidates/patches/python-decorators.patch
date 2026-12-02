@@ -1,0 +1,235 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 91f86c0..547bca5 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -39,6 +39,7 @@ jobs:
+           python -m pip install --upgrade pip
+           pip install pytest-cov
+           if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
++          pip install -r test/requirements.txt
+       - name: Run tests and collect coverage
+         run: |
+           pytest --cov=./ --cov-report=xml test
+diff --git a/client/apache_shenyu_client/register.py b/client/apache_shenyu_client/register.py
+index d2af4d1..cd44cbf 100644
+--- a/client/apache_shenyu_client/register.py
++++ b/client/apache_shenyu_client/register.py
+@@ -27,11 +27,11 @@ from .exception import (RegisterUriExp, RegisterMetaDataExp, RegisterAllMetaData
+ 
+ def register_uri(func):
+     @wraps(func)
+-    def _register_uri():
++    def _register_uri(*args, **kwargs):
+         try:
+             gt = GatewayProxy()
+             gt.register_uri()
+-            func()
++            return func(*args, **kwargs)
+         except RegisterUriExp as e:
+             raise RegisterUriExp()
+         except Exception as e:
+@@ -43,11 +43,11 @@ def register_uri(func):
+ def register_metadata(**kwargs):
+     def register_decorator(func):
+         @wraps(func)
+-        def _wrapped_register_metadata():
++        def _wrapped_register_metadata(*args, **func_kwargs):
+             try:
+                 gt = GatewayProxy()
+                 gt.register_metadata(**kwargs)
+-                func()
++                return func(*args, **func_kwargs)
+             except RegisterMetaDataExp as ee:
+                 raise ee
+             except Exception as e:
+@@ -60,13 +60,13 @@ def register_metadata(**kwargs):
+ def register_all_metadata(**kwargs):
+     def register_all_metadata_decorator(func):
+         @wraps(func)
+-        def _wrapped_register_all_metadata():
++        def _wrapped_register_all_metadata(*args, **func_kwargs):
+             try:
+                 gt = GatewayProxy()
+                 _kwargs = deepcopy(kwargs)
+                 _kwargs.update({"register_all": True})
+                 gt.register_metadata(**_kwargs)
+-                func()
++                return func(*args, **func_kwargs)
+             except RegisterAllMetaDataExp as ee:
+                 raise ee
+             except Exception as e:
+diff --git a/test/conftest.py b/test/conftest.py
+new file mode 100644
+index 0000000..4651f9b
+--- /dev/null
++++ b/test/conftest.py
+@@ -0,0 +1,71 @@
++# Licensed to the Apache Software Foundation (ASF) under one or more
++# contributor license agreements.  See the NOTICE file distributed with
++# this work for additional information regarding copyright ownership.
++# The ASF licenses this file to You under the Apache License, Version 2.0
++# (the "License"); you may not use this file except in compliance with
++# the License.  You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++import json
++from http.server import BaseHTTPRequestHandler, HTTPServer
++from threading import Thread
++
++import pytest
++
++from client.apache_shenyu_client.api import GatewayProxy
++from client.apache_shenyu_client.config import GatewayConfig
++
++
++@pytest.fixture
++def registration_server():
++    class Handler(BaseHTTPRequestHandler):
++        def do_GET(self):
++            self.send_response(200)
++            self.end_headers()
++            self.wfile.write(b'{"data":{"token":"test-token"}}')
++
++        def do_POST(self):
++            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
++            self.server.requests.append((self.path, body, self.headers["X-Access-Token"]))
++            self.send_response(200)
++            self.end_headers()
++            self.wfile.write(self.server.response)
++
++        def log_message(self, format, *args):
++            pass
++
++    server = HTTPServer(("127.0.0.1", 0), Handler)
++    server.requests = []
++    server.response = b"success"
++    thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
++    thread.start()
++    try:
++        yield server
++    finally:
++        server.shutdown()
++        thread.join()
++        server.server_close()
++
++
++@pytest.fixture
++def gateway_config(registration_server, monkeypatch):
++    port = registration_server.server_port
++    monkeypatch.setattr(GatewayConfig, "test", {"servers": "127.0.0.1", "port": port})
++    monkeypatch.setattr(GatewayConfig, "register", {
++        "register_type": "http",
++        "servers": "http://127.0.0.1:{}".format(port),
++        "namespace_id": "test-namespace",
++        "props": {"username": "admin", "password": "test-password"}
++    })
++
++
++@pytest.fixture
++def gateway_proxy(gateway_config):
++    return GatewayProxy()
+diff --git a/test/requirements.txt b/test/requirements.txt
+new file mode 100644
+index 0000000..f4b2a0d
+--- /dev/null
++++ b/test/requirements.txt
+@@ -0,0 +1,19 @@
++# Licensed to the Apache Software Foundation (ASF) under one or more
++# contributor license agreements.  See the NOTICE file distributed with
++# this work for additional information regarding copyright ownership.
++# The ASF licenses this file to You under the Apache License, Version 2.0
++# (the "License"); you may not use this file except in compliance with
++# the License.  You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++Flask==2.2.5; python_version >= '3.7'
++Werkzeug==2.2.3; python_version >= '3.7'
++Flask==2.0.3; python_version < '3.7'
++Werkzeug==2.0.3; python_version < '3.7'
+diff --git a/test/test_register_decorators.py b/test/test_register_decorators.py
+new file mode 100644
+index 0000000..efe6a61
+--- /dev/null
++++ b/test/test_register_decorators.py
+@@ -0,0 +1,67 @@
++# Licensed to the Apache Software Foundation (ASF) under one or more
++# contributor license agreements.  See the NOTICE file distributed with
++# this work for additional information regarding copyright ownership.
++# The ASF licenses this file to You under the Apache License, Version 2.0
++# (the "License"); you may not use this file except in compliance with
++# the License.  You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++import pytest
++from flask import Flask, Response
++
++from client.apache_shenyu_client.register import (
++    register_all_metadata, register_metadata, register_uri,
++)
++
++
++@pytest.mark.parametrize("decorate,registration_path", [
++    (register_uri, "/shenyu-client/register-uri"),
++    (register_metadata(path="/hello"), "/shenyu-client/register-metadata"),
++    (register_all_metadata(), "/shenyu-client/register-metadata"),
++])
++@pytest.mark.parametrize("response_kind", ["text", "tuple", "response"])
++def test_decorated_flask_view(gateway_config, registration_server, decorate,
++                              registration_path, response_kind):
++    app = Flask(__name__)
++    app.testing = True
++
++    if response_kind == "text":
++        @app.route("/hello")
++        @decorate
++        def hello():
++            return "Hello"
++
++        url, expected_status, expected_body = "/hello", 200, b"Hello"
++    elif response_kind == "tuple":
++        @app.route("/hello/<name>")
++        @decorate
++        def hello(name):
++            return {"name": name}, 201, {"X-View": "hello"}
++
++        url, expected_status, expected_body = "/hello/Ada", 201, b'{"name":"Ada"}\n'
++    else:
++        @decorate
++        def hello(name, punctuation):
++            return Response("Hello " + name + punctuation, status=202, headers={"X-View": "hello"})
++
++        app.add_url_rule("/hello", view_func=lambda: hello("Ada", punctuation="!"))
++        url, expected_status, expected_body = "/hello", 202, b"Hello Ada!"
++
++    response = app.test_client().get(url)
++
++    assert response.status_code == expected_status
++    assert response.data == expected_body
++    if response_kind != "text":
++        assert response.headers["X-View"] == "hello"
++    assert len(registration_server.requests) == 1
++    path, body, token = registration_server.requests[0]
++    assert path == registration_path
++    assert body["namespaceId"] == "test-namespace"
++    assert token == "test-token"

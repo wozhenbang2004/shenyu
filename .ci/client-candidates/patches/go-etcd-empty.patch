@@ -1,0 +1,69 @@
+From 684b1064fa4f55b0b924f195e660a6df8850a2e9 Mon Sep 17 00:00:00 2001
+From: kayokoi Zhang <frickeo07629@gmail.com>
+Date: Thu, 3 Dec 2026 00:01:22 +0800
+Subject: [PATCH] fix (client) : handle empty etcd service lookups.
+
+---
+ clients/etcd_client/etcd_client.go      |  3 +++
+ example/etcd_client/etcd_client_test.go | 34 +++++++++++++++++++++++++
+ 2 files changed, 37 insertions(+)
+
+diff --git a/clients/etcd_client/etcd_client.go b/clients/etcd_client/etcd_client.go
+index 03ca8e6..42e47d7 100644
+--- a/clients/etcd_client/etcd_client.go
++++ b/clients/etcd_client/etcd_client.go
+@@ -115,6 +115,9 @@ func (sec *ShenYuEtcdClient) GetServiceInstanceInfo(metaData interface{}) (insta
+ 		logger.Error("etcd Get data failure, err:", err)
+ 		return nil, err
+ 	}
++	if len(resp.Kvs) == 0 {
++		return nodes, nil
++	}
+ 	node := new(model.MetaDataRegister)
+ 	err = json.Unmarshal(resp.Kvs[0].Value, node)
+ 	if err != nil {
+diff --git a/example/etcd_client/etcd_client_test.go b/example/etcd_client/etcd_client_test.go
+index 5735fc5..f0b004e 100644
+--- a/example/etcd_client/etcd_client_test.go
++++ b/example/etcd_client/etcd_client_test.go
+@@ -152,3 +152,37 @@ func TestDeRegisterServiceInstance(t *testing.T) {
+ 	assert.Nil(t, err)
+ 	assert.True(t, registerResult2)
+ }
++
++func TestGetServiceInstanceInfoAfterDeregister(t *testing.T) {
++	factory := &etcd_client.ShenYuEtcdClient{}
++	client, created, err := factory.NewClient(&etcd_client.EtcdClientParam{
++		EtcdServers: []string{"http://127.0.0.1:2379"},
++	})
++	if err != nil || !created {
++		t.Fatalf("create etcd client: created=%v, err=%v", created, err)
++	}
++	etcd := client.(*etcd_client.ShenYuEtcdClient)
++	defer etcd.Close()
++	metaData := &model.MetaDataRegister{
++		AppName: t.Name(),
++		Path:    "/service/info",
++		Host:    "127.0.0.1",
++		Port:    "8080",
++	}
++	if registered, err := etcd.RegisterServiceInstance(metaData); err != nil || !registered {
++		t.Fatalf("register service: registered=%v, err=%v", registered, err)
++	}
++	instances, err := etcd.GetServiceInstanceInfo(metaData)
++	if err != nil {
++		t.Fatal(err)
++	}
++	assert.Equal(t, []*model.MetaDataRegister{metaData}, instances)
++	if deregistered, err := etcd.DeregisterServiceInstance(metaData); err != nil || !deregistered {
++		t.Fatalf("deregister service: deregistered=%v, err=%v", deregistered, err)
++	}
++	instances, err = etcd.GetServiceInstanceInfo(metaData)
++	assert.NoError(t, err)
++	nodes, ok := instances.([]*model.MetaDataRegister)
++	assert.True(t, ok)
++	assert.Empty(t, nodes)
++}
+-- 
+2.56.1
+

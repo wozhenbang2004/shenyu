@@ -1,0 +1,63 @@
+{
+  "prepared_utc": "2026-12-02T16:31:26.386391+00:00",
+  "candidates": {
+    "python-endpoints": {
+      "repository": "apache/shenyu-client-python",
+      "base_sha": "293a9e692900606a8842bf1a6fdc872d59c8a3d2",
+      "head_sha": "9945ddc9b339881b801d9fc9d4c5a2f353928303",
+      "language": "python",
+      "base_tree": "2581ab194f4fca5a336e895394bddc290b0ddc9c",
+      "candidate_tree": "f82f86ef5870f286ecc4dd99409397293a4f6335",
+      "patch": "patches/python-endpoints.patch",
+      "patch_sha256": "920abc566cc4e8e2f395f561a3f7cd725833873cc0737841ba0764f43be819e1"
+    },
+    "python-decorators": {
+      "repository": "apache/shenyu-client-python",
+      "base_sha": "293a9e692900606a8842bf1a6fdc872d59c8a3d2",
+      "head_sha": "baa4c0f56032c9037aa54e7457e518467b785fdb",
+      "language": "python",
+      "base_tree": "2581ab194f4fca5a336e895394bddc290b0ddc9c",
+      "candidate_tree": "1be4a310e6097ed04fc98278f5f53964f51f3ccd",
+      "patch": "patches/python-decorators.patch",
+      "patch_sha256": "45561c4cef8a85f3aa69d8590a612a862764546d0d41f367d1febffc37234ea3"
+    },
+    "go-etcd-empty": {
+      "repository": "apache/shenyu-client-golang",
+      "base_sha": "c471f6d4d035314a2bb29d2f5b360c7b6a174dcf",
+      "head_sha": "684b1064fa4f55b0b924f195e660a6df8850a2e9",
+      "language": "go",
+      "base_tree": "fda5a43107c74c6e2c863335c46efa898a8659e0",
+      "candidate_tree": "09aa036bbdd3ff2fb0c2cc9a7999a3ef7e93ff58",
+      "patch": "patches/go-etcd-empty.patch",
+      "patch_sha256": "54cb2bf877260dcc4d8e3e56c90d7dab97bfef9d4f28ca332f373467666ebd30"
+    },
+    "rust-nested-metadata": {
+      "repository": "apache/shenyu-client-rust",
+      "base_sha": "f552acb4adea013b2fd6ded16e8bcc6dcf3059dc",
+      "head_sha": "54d1a20f74c6ccc1a22ec64161aef1801b6551a1",
+      "language": "rust",
+      "base_tree": "9cd924654d541fd59d4404f72f7e16c95e4de641",
+      "candidate_tree": "7ecfc929d9f0dc40a3106d3911af7f198ce36b7a",
+      "patch": "patches/rust-nested-metadata.patch",
+      "patch_sha256": "c5e8c1b65e42ace9b0d14baeae8a09ad25f6d92027859903c96aa2ed531455b1"
+    },
+    "rust-token-failover": {
+      "repository": "apache/shenyu-client-rust",
+      "base_sha": "f552acb4adea013b2fd6ded16e8bcc6dcf3059dc",
+      "head_sha": "cee911c9cd65af0fa569c7964fd1dee2b21c6ccf",
+      "language": "rust",
+      "base_tree": "9cd924654d541fd59d4404f72f7e16c95e4de641",
+      "candidate_tree": "d4bd1a20ed2f198adcf1c2e01557d38970a8a0ff",
+      "patch": "patches/rust-token-failover.patch",
+      "patch_sha256": "fc6c8116e8a51748c455012afb1e23839263ea087e71709f051d85ab45490509"
+    }
+  },
+  "runner": "ubuntu-22.04",
+  "scope": "isolated client candidate validation; no publishing",
+  "rust_skipped_tests": {
+    "test_login": 1,
+    "build_client": 2
+  },
+  "etcd_version": "3.5.4",
+  "etcd_topology": "single node"
+}

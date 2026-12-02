@@ -1,0 +1,317 @@
+# CI-only validation; this workflow does not publish packages or upstream PRs.
+name: Isolated client candidate validation
+'on':
+  push:
+    branches:
+    - codex/client-candidate-ci-*
+  workflow_dispatch: {}
+permissions:
+  contents: read
+concurrency:
+  group: client-candidates-${{ github.ref }}
+  cancel-in-progress: false
+defaults:
+  run:
+    shell: bash
+jobs:
+  python:
+    name: Python ${{ matrix.python }} / ${{ matrix.candidate }} / Ubuntu 22.04
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        candidate:
+        - python-endpoints
+        - python-decorators
+        python:
+        - '3.7'
+        - '3.8'
+        - '3.9'
+        - '3.10'
+        include:
+        - candidate: python-endpoints
+          repository: apache/shenyu-client-python
+          base: 293a9e692900606a8842bf1a6fdc872d59c8a3d2
+        - candidate: python-decorators
+          repository: apache/shenyu-client-python
+          base: 293a9e692900606a8842bf1a6fdc872d59c8a3d2
+    steps:
+    - name: Checkout CI-only control commit
+      uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      with:
+        path: control
+        persist-credentials: false
+    - name: Checkout exact upstream base
+      uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      with:
+        repository: ${{ matrix.repository }}
+        ref: ${{ matrix.base }}
+        path: source
+        persist-credentials: false
+    - name: Apply isolated patch and verify source tree
+      id: source_identity
+      run: python control/.ci/client-candidates/prepare.py --id ${{ matrix.candidate }} --source source --state candidate
+        --output results/source.json
+    - name: Set up Python
+      id: python
+      uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+      with:
+        python-version: ${{ matrix.python }}
+    - name: Record Python version
+      run: python control/.ci/client-candidates/run_logged.py --log results/python-version.log --cwd source -- python -VV
+    - name: Install upstream test dependencies
+      run: |-
+        python control/.ci/client-candidates/run_logged.py --log results/install-pip.log --cwd source -- python -m pip install --upgrade pip
+        python control/.ci/client-candidates/run_logged.py --log results/install-pytest-cov.log --cwd source -- python -m pip install pytest-cov
+        python control/.ci/client-candidates/run_logged.py --log results/install-requirements.log --cwd source -- python -m pip install -r requirements.txt
+    - name: Install decorator test requirements
+      if: ${{ matrix.candidate == 'python-decorators' }}
+      run: python control/.ci/client-candidates/run_logged.py --log results/install-flask.log --cwd source -- python -m pip
+        install -r test/requirements.txt
+    - name: Record resolved Python dependencies
+      run: python control/.ci/client-candidates/run_logged.py --log results/pip-freeze.log --cwd source -- python -m pip freeze
+    - name: Run original pytest coverage command
+      run: python control/.ci/client-candidates/run_logged.py --log results/pytest.log --cwd source -- pytest --cov=./ --cov-report=xml
+        test
+    - name: Verify tested source tree
+      id: source_end
+      run: python control/.ci/client-candidates/prepare.py --id ${{ matrix.candidate }} --source source --state candidate
+        --output results/source-end.json --verify-only
+      if: ${{ always() && steps.source_identity.outcome == 'success' }}
+    - name: Preserve raw logs and source identities
+      if: ${{ always() }}
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: python-${{ matrix.candidate }}-${{ matrix.python }}-${{ github.run_attempt }}
+        path: |
+          results/
+          source/coverage.xml
+        retention-days: 14
+        if-no-files-found: warn
+  go:
+    name: Go ${{ matrix.go }} / all-package build + single-node etcd
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        go:
+        - 1.17.x
+        - 1.14.x
+        - 1.15.x
+        - 1.16.x
+    steps:
+    - name: Checkout CI-only control commit
+      uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      with:
+        path: control
+        persist-credentials: false
+    - name: Checkout exact upstream base
+      uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      with:
+        repository: apache/shenyu-client-golang
+        ref: c471f6d4d035314a2bb29d2f5b360c7b6a174dcf
+        path: source
+        persist-credentials: false
+    - name: Apply isolated patch and verify source tree
+      id: source_identity
+      run: python control/.ci/client-candidates/prepare.py --id go-etcd-empty --source source --state candidate --output results/source.json
+    - name: Set up requested Go version
+      id: go
+      uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+      with:
+        go-version: ${{ matrix.go }}
+        cache: false
+    - name: Record Go version
+      run: python control/.ci/client-candidates/run_logged.py --log results/go-version.log --cwd source -- go version
+    - name: Build all Go packages
+      id: build
+      run: python control/.ci/client-candidates/run_logged.py --log results/go-build.log --cwd source -- go build -v ./...
+    - name: Run four etcd tests with real etcd 3.5.4 single node
+      id: etcd_tests
+      if: ${{ !cancelled() && steps.source_identity.outcome == 'success' && steps.go.outcome == 'success' }}
+      run: python control/.ci/client-candidates/run_logged.py --log results/go-etcd-tests.log --cwd . -- bash control/.ci/client-candidates/run_etcd_tests.sh
+        source results candidate
+    - name: Checkout clean legacy baseline
+      uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      with:
+        repository: apache/shenyu-client-golang
+        ref: c471f6d4d035314a2bb29d2f5b360c7b6a174dcf
+        path: baseline
+        persist-credentials: false
+      if: ${{ !cancelled() && matrix.go != '1.17.x' && (steps.build.outcome == 'failure' || steps.etcd_tests.outcome == 'failure')
+        }}
+    - name: Apply isolated patch and verify source tree
+      id: baseline_identity
+      run: python control/.ci/client-candidates/prepare.py --id go-etcd-empty --source baseline --state base --output results/baseline.json
+      if: ${{ !cancelled() && matrix.go != '1.17.x' && (steps.build.outcome == 'failure' || steps.etcd_tests.outcome == 'failure')
+        }}
+    - name: Legacy failure comparison - build unmodified base
+      if: ${{ !cancelled() && steps.baseline_identity.outcome == 'success' }}
+      run: python control/.ci/client-candidates/run_logged.py --log results/baseline-go-build.log --cwd baseline -- go build
+        -v ./...
+    - name: Legacy failure comparison - same etcd command on base
+      if: ${{ !cancelled() && steps.baseline_identity.outcome == 'success' }}
+      run: python control/.ci/client-candidates/run_logged.py --log results/baseline-go-etcd-tests.log --cwd . -- bash control/.ci/client-candidates/run_etcd_tests.sh
+        baseline results baseline
+    - name: Verify tested source tree
+      id: source_end
+      run: python control/.ci/client-candidates/prepare.py --id go-etcd-empty --source source --state candidate --output results/source-end.json
+        --verify-only
+      if: ${{ always() && steps.source_identity.outcome == 'success' }}
+    - name: Verify tested source tree
+      id: baseline_end
+      run: python control/.ci/client-candidates/prepare.py --id go-etcd-empty --source baseline --state base --output results/baseline-end.json
+        --verify-only
+      if: ${{ always() && steps.baseline_identity.outcome == 'success' }}
+    - name: Preserve raw logs and source identities
+      if: ${{ always() }}
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: go-${{ matrix.go }}-single-node-etcd-${{ github.run_attempt }}
+        path: |
+          results/
+        retention-days: 14
+        if-no-files-found: warn
+  rust_stable:
+    name: Rust stable / ${{ matrix.candidate }} / candidate / 3 Admin tests excluded
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    env:
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: '1'
+      RUST_TEST_THREADS: '1'
+      CARGO_TARGET_DIR: ${{ github.workspace }}/rust-target-stable-${{ matrix.candidate }}-candidate
+    strategy:
+      fail-fast: false
+      matrix:
+        candidate:
+        - rust-nested-metadata
+        - rust-token-failover
+        include:
+        - candidate: rust-nested-metadata
+          repository: apache/shenyu-client-rust
+          base: f552acb4adea013b2fd6ded16e8bcc6dcf3059dc
+        - candidate: rust-token-failover
+          repository: apache/shenyu-client-rust
+          base: f552acb4adea013b2fd6ded16e8bcc6dcf3059dc
+    steps:
+    - name: Checkout CI-only control commit
+      uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      with:
+        path: control
+        persist-credentials: false
+    - name: Checkout exact upstream base
+      uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      with:
+        repository: ${{ matrix.repository }}
+        ref: ${{ matrix.base }}
+        path: source
+        persist-credentials: false
+    - name: Apply isolated patch and verify source tree
+      id: source_identity
+      run: python control/.ci/client-candidates/prepare.py --id ${{ matrix.candidate }} --source source --state candidate
+        --output results/source.json
+    - name: Install explicit Rust toolchain
+      id: rust
+      run: python control/.ci/client-candidates/run_logged.py --log results/rustup.log --cwd source -- rustup toolchain install
+        stable --profile minimal --component rustfmt
+    - name: Record Rust and Cargo versions
+      run: |-
+        python control/.ci/client-candidates/run_logged.py --log results/rustc-version.log --cwd source -- rustc +stable -Vv
+        python control/.ci/client-candidates/run_logged.py --log results/cargo-version.log --cwd source -- cargo +stable -V
+    - name: Check workspace formatting
+      run: python control/.ci/client-candidates/run_logged.py --log results/cargo-fmt.log --cwd source -- cargo +stable fmt
+        --all -- --check
+    - name: Test workspace all features - exclude 1 login + 2 Admin build tests
+      if: ${{ !cancelled() && steps.source_identity.outcome == 'success' && steps.rust.outcome == 'success' }}
+      run: python control/.ci/client-candidates/run_logged.py --log results/cargo-test.log --cwd source -- cargo +stable test
+        --workspace --all-features -- --skip test_login --skip build_client
+    - name: Verify tested source tree
+      id: source_end
+      run: python control/.ci/client-candidates/prepare.py --id ${{ matrix.candidate }} --source source --state candidate
+        --output results/source-end.json --verify-only
+      if: ${{ always() && steps.source_identity.outcome == 'success' }}
+    - name: Preserve raw logs and source identities
+      if: ${{ always() }}
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: rust-stable-${{ matrix.candidate }}-candidate-${{ github.run_attempt }}
+        path: |
+          results/
+          source/Cargo.lock
+        retention-days: 14
+        if-no-files-found: warn
+  rust_msrv:
+    name: Rust 1.71.0 / ${{ matrix.candidate }} / ${{ matrix.state }} / 3 Admin tests excluded
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    env:
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: '1'
+      RUST_TEST_THREADS: '1'
+      CARGO_TARGET_DIR: ${{ github.workspace }}/rust-target-1.71.0-${{ matrix.candidate }}-${{ matrix.state }}
+    strategy:
+      fail-fast: false
+      matrix:
+        candidate:
+        - rust-nested-metadata
+        - rust-token-failover
+        include:
+        - candidate: rust-nested-metadata
+          repository: apache/shenyu-client-rust
+          base: f552acb4adea013b2fd6ded16e8bcc6dcf3059dc
+        - candidate: rust-token-failover
+          repository: apache/shenyu-client-rust
+          base: f552acb4adea013b2fd6ded16e8bcc6dcf3059dc
+        state:
+        - base
+        - candidate
+    steps:
+    - name: Checkout CI-only control commit
+      uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      with:
+        path: control
+        persist-credentials: false
+    - name: Checkout exact upstream base
+      uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      with:
+        repository: ${{ matrix.repository }}
+        ref: ${{ matrix.base }}
+        path: source
+        persist-credentials: false
+    - name: Apply isolated patch and verify source tree
+      id: source_identity
+      run: python control/.ci/client-candidates/prepare.py --id ${{ matrix.candidate }} --source source --state ${{ matrix.state
+        }} --output results/source.json
+    - name: Install explicit Rust toolchain
+      id: rust
+      run: python control/.ci/client-candidates/run_logged.py --log results/rustup.log --cwd source -- rustup toolchain install
+        1.71.0 --profile minimal --component rustfmt
+    - name: Record Rust and Cargo versions
+      run: |-
+        python control/.ci/client-candidates/run_logged.py --log results/rustc-version.log --cwd source -- rustc +1.71.0 -Vv
+        python control/.ci/client-candidates/run_logged.py --log results/cargo-version.log --cwd source -- cargo +1.71.0 -V
+    - name: Check workspace formatting
+      run: python control/.ci/client-candidates/run_logged.py --log results/cargo-fmt.log --cwd source -- cargo +1.71.0 fmt
+        --all -- --check
+    - name: Test workspace all features - exclude 1 login + 2 Admin build tests
+      if: ${{ !cancelled() && steps.source_identity.outcome == 'success' && steps.rust.outcome == 'success' }}
+      run: python control/.ci/client-candidates/run_logged.py --log results/cargo-test.log --cwd source -- cargo +1.71.0 test
+        --workspace --all-features -- --skip test_login --skip build_client
+    - name: Verify tested source tree
+      id: source_end
+      run: python control/.ci/client-candidates/prepare.py --id ${{ matrix.candidate }} --source source --state ${{ matrix.state
+        }} --output results/source-end.json --verify-only
+      if: ${{ always() && steps.source_identity.outcome == 'success' }}
+    - name: Preserve raw logs and source identities
+      if: ${{ always() }}
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: rust-1.71.0-${{ matrix.candidate }}-${{ matrix.state }}-${{ github.run_attempt }}
+        path: |
+          results/
+          source/Cargo.lock
+        retention-days: 14
+        if-no-files-found: warn

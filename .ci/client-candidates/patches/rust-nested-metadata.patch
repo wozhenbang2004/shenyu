@@ -1,0 +1,210 @@
+From 54d1a20f74c6ccc1a22ec64161aef1801b6551a1 Mon Sep 17 00:00:00 2001
+From: kayokoi Zhang <frickeo07629@gmail.com>
+Date: Thu, 3 Dec 2026 00:01:22 +0800
+Subject: [PATCH] fix (client) : correct metadata paths for nested axum
+ routers.
+
+---
+ shenyu-client-rust/src/lib.rs | 124 +++++++++++++++++++++++++++++++++-
+ 1 file changed, 123 insertions(+), 1 deletion(-)
+
+diff --git a/shenyu-client-rust/src/lib.rs b/shenyu-client-rust/src/lib.rs
+index 0191a37..599a06d 100644
+--- a/shenyu-client-rust/src/lib.rs
++++ b/shenyu-client-rust/src/lib.rs
+@@ -146,6 +146,7 @@ pub mod axum_impl {
+         app_name: String,
+         inner: Router<S>,
+         uri_infos: Vec<UriInfo>,
++        generated_rule_names: Vec<bool>,
+     }
+ 
+     impl<S> ShenYuRouter<S>
+@@ -158,12 +159,14 @@ pub mod axum_impl {
+                 app_name: app_name.to_string(),
+                 inner: Router::new(),
+                 uri_infos: Vec::new(),
++                generated_rule_names: Vec::new(),
+             }
+         }
+ 
+         #[must_use]
+         pub fn uri_info(mut self, uri_info: UriInfo) -> Self {
+             self.uri_infos.push(uri_info);
++            self.generated_rule_names.push(false);
+             self
+         }
+ 
+@@ -176,6 +179,7 @@ pub mod axum_impl {
+                 service_name: None,
+                 method_name: method.to_string(),
+             });
++            self.generated_rule_names.push(true);
+             self
+         }
+ 
+@@ -193,6 +197,7 @@ pub mod axum_impl {
+                 service_name: None,
+                 method_name: method.to_string(),
+             });
++            self.generated_rule_names.push(true);
+             self
+         }
+ 
+@@ -200,7 +205,29 @@ pub mod axum_impl {
+         #[track_caller]
+         pub fn nest(mut self, path: &str, route: ShenYuRouter<S>) -> Self {
+             self.inner = self.inner.nest(path, route.inner);
+-            self.uri_infos.extend(route.uri_infos);
++            let nested_path = |inner_path: &str| {
++                if path.ends_with('/') {
++                    format!("{path}{}", inner_path.trim_start_matches('/'))
++                } else if inner_path == "/" {
++                    path.to_string()
++                } else {
++                    format!("{path}{inner_path}")
++                }
++            };
++            self.uri_infos.extend(
++                route
++                    .uri_infos
++                    .into_iter()
++                    .zip(&route.generated_rule_names)
++                    .map(|(mut uri, generated)| {
++                        uri.path = nested_path(&uri.path);
++                        if *generated {
++                            uri.rule_name = uri.path.clone();
++                        }
++                        uri
++                    }),
++            );
++            self.generated_rule_names.extend(route.generated_rule_names);
+             self
+         }
+ 
+@@ -219,6 +246,7 @@ pub mod axum_impl {
+                 service_name: None,
+                 method_name: method.to_string(),
+             });
++            self.generated_rule_names.push(true);
+             self
+         }
+ 
+@@ -237,6 +265,7 @@ pub mod axum_impl {
+         {
+             self.inner = self.inner.merge(other.inner);
+             self.uri_infos.extend(other.uri_infos);
++            self.generated_rule_names.extend(other.generated_rule_names);
+             self
+         }
+     }
+@@ -389,6 +418,15 @@ mod tests_axum {
+     use serde_json::Value;
+     use std::collections::HashMap;
+ 
++    #[derive(Clone)]
++    struct RouterState;
++
++    impl From<RouterState> for axum::Router<RouterState> {
++        fn from(_: RouterState) -> Self {
++            Self::new()
++        }
++    }
++
+     async fn health_handler() -> &'static str {
+         "OK"
+     }
+@@ -432,6 +470,90 @@ mod tests_axum {
+         client.offline_register();
+     }
+ 
++    #[tokio::test]
++    async fn nested_metadata_matches_served_paths() {
++        let nested = ShenYuRouter::<RouterState>::new("users")
++            .route("/", "get", get(health_handler))
++            .route("/health", "get", get(health_handler))
++            .route_service("/service", "get", get(health_handler))
++            .nest_service("/assets", "get", get(health_handler))
++            .merge(ShenYuRouter::new("merged").route("/merged", "get", get(health_handler)));
++        let app = ShenYuRouter::new("api")
++            .route("/status", "get", get(health_handler))
++            .nest("/api", ShenYuRouter::new("v1").nest("/v1", nested))
++            .nest(
++                "/admin/",
++                ShenYuRouter::new("admin")
++                    .route("/", "get", get(health_handler))
++                    .route("/health", "get", get(health_handler)),
++            );
++        let paths = app
++            .uri_infos()
++            .iter()
++            .map(|uri| (uri.path.clone(), uri.rule_name.clone()))
++            .collect::<Vec<_>>();
++        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
++        let address = listener.local_addr().unwrap();
++        let router: axum::Router<RouterState> = app.into();
++        let router = router.with_state(RouterState);
++        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
++
++        tokio::task::spawn_blocking(move || {
++            for path in [
++                "/status",
++                "/api/v1",
++                "/api/v1/health",
++                "/api/v1/service",
++                "/api/v1/assets",
++                "/api/v1/merged",
++                "/admin/",
++                "/admin/health",
++            ] {
++                let response = ureq::get(&format!("http://{address}{path}"))
++                    .call()
++                    .unwrap();
++                assert_eq!(response.status(), 200);
++                assert_eq!(response.into_string().unwrap(), "OK");
++            }
++        })
++        .await
++        .unwrap();
++        server.abort();
++
++        assert_eq!(
++            paths,
++            [
++                ("/status".to_string(), "/status".to_string()),
++                ("/api/v1".to_string(), "/api/v1".to_string()),
++                ("/api/v1/health".to_string(), "/api/v1/health".to_string()),
++                ("/api/v1/service".to_string(), "/api/v1/service".to_string()),
++                ("/api/v1/assets".to_string(), "/api/v1/assets".to_string()),
++                ("/api/v1/merged".to_string(), "/api/v1/merged".to_string()),
++                ("/admin/".to_string(), "/admin/".to_string()),
++                ("/admin/health".to_string(), "/admin/health".to_string()),
++            ]
++        );
++    }
++
++    #[test]
++    fn nest_preserves_custom_rule_names() {
++        for rule_name in ["health-check", "/api/health", "/health"] {
++            let nested =
++                ShenYuRouter::<RouterState>::new("health").uri_info(crate::model::UriInfo {
++                    path: "/health".to_string(),
++                    rule_name: rule_name.to_string(),
++                    method_name: "get".to_string(),
++                    service_name: None,
++                });
++            let app = ShenYuRouter::new("v1").nest(
++                "/v1",
++                ShenYuRouter::new("api").nest("/api", ShenYuRouter::new("merged").merge(nested)),
++            );
++            assert_eq!(app.uri_infos()[0].path, "/v1/api/health");
++            assert_eq!(app.uri_infos()[0].rule_name, rule_name);
++        }
++    }
++
+     #[test]
+     fn it_works() {
+         let binding = ShenYuRouter::<()>::new("shenyu_client_app");
+-- 
+2.56.1
+
