@@ -1,0 +1,33 @@
+name: Verify Swagger import conflict resolution
+on:
+  push:
+    branches: ['verify/swagger-8815-rebase-fe09d22']
+permissions:
+  contents: read
+jobs:
+  admin:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Verify the candidate identity and run the Admin regression
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = fc2bb93499eda49340178c1a3dbc3c98978d9c65
+          test "$(git rev-parse HEAD~3)" = fe09d226214d646c6f3c146cab05b2da2d7725a1
+          git diff --check HEAD~3 HEAD
+          mvn -B -ntp -pl shenyu-admin -am -Dtest=SwaggerImportServiceImplTest,SwaggerImportControllerTest -Dsurefire.failIfNoSpecifiedTests=false test
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: swagger-admin-regression
+          path: shenyu-admin/target/surefire-reports/TEST-*.xml
+          if-no-files-found: ignore
