@@ -115,7 +115,8 @@ public class MemoryLimiter {
     private void signalNotLimited() {
         acquireLock.lock();
         try {
-            notLimited.signal();
+            // A later waiter may fit even when the first waiter still exceeds the budget.
+            notLimited.signalAll();
         } finally {
             acquireLock.unlock();
         }
