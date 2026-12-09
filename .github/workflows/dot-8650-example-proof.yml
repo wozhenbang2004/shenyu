@@ -1,0 +1,553 @@
+name: 'ShenYu #8650 request example review proof'
+on:
+  push:
+    branches:
+      - work/fork-8650-request-example-review
+permissions:
+  contents: read
+jobs:
+  previous-control:
+    name: Previous private candidate rejection proof
+    if: github.repository_owner == 'wozhenbang2004'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: '8c58cd57102ec5844c55ca7fc93c6a82b035681d'
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: Run exact candidate proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "8c58cd57102ec5844c55ca7fc93c6a82b035681d"
+          cat > "/tmp/previous-8650.patch" <<'PROOF_PATCH_EOF'
+          diff --git a/shenyu-admin/src/main/java/org/apache/shenyu/admin/service/manager/impl/SwaggerDocParser.java b/shenyu-admin/src/main/java/org/apache/shenyu/admin/service/manager/impl/SwaggerDocParser.java
+          index 3fff1e6..a072465 100644
+          --- a/shenyu-admin/src/main/java/org/apache/shenyu/admin/service/manager/impl/SwaggerDocParser.java
+          +++ b/shenyu-admin/src/main/java/org/apache/shenyu/admin/service/manager/impl/SwaggerDocParser.java
+          @@ -18,9 +18,11 @@
+           package org.apache.shenyu.admin.service.manager.impl;
+           
+           import com.google.common.collect.Sets;
+          +import com.google.gson.Gson;
+           import com.google.gson.JsonArray;
+           import com.google.gson.JsonElement;
+           import com.google.gson.JsonObject;
+          +import com.google.gson.ToNumberPolicy;
+           import com.google.gson.reflect.TypeToken;
+           import org.apache.commons.collections4.CollectionUtils;
+           import org.apache.commons.lang3.math.NumberUtils;
+          @@ -56,6 +58,9 @@ public class SwaggerDocParser implements DocParser {
+           
+               private static final String OBJECT = "object";
+           
+          +    // The synthetic group's ID distinguishes it from a same-named operation parameter.
+          +    private static final String REQUEST_BODY_GROUP_LABEL = "Request body";
+          +
+               private static final String PROPERTIES = "properties";
+           
+               private static final String REQUIRED = "required";
+          @@ -72,6 +77,10 @@ public class SwaggerDocParser implements DocParser {
+           
+               private static final Set<String> SCALAR_PARAMETER_TYPES = Set.of("boolean", "integer", "number", "string");
+           
+          +    private static final Gson REQUEST_BODY_EXAMPLE_GSON = GsonUtils.getGson().newBuilder()
+          +            .setObjectToNumberStrategy(ToNumberPolicy.LAZILY_PARSED_NUMBER)
+          +            .create();
+          +
+               /**
+                * parseJson.
+                *
+          @@ -270,19 +279,16 @@ public class SwaggerDocParser implements DocParser {
+                       .collect(Collectors.toCollection(ArrayList::new));
+           
+                   if (version == SwaggerVersion.V3) {
+          -            buildJsonRequestBody(docInfo.getAsJsonObject("requestBody"), docRoot).ifPresent(requestParameterList::add);
+          +            readJsonObject(docInfo, "requestBody").flatMap(body -> buildJsonRequestBody(body, docRoot)).ifPresent(requestParameterList::add);
+                   }
+                   docItem.setRequestParameters(requestParameterList);
+                   docItem.setRequestHeaders(docHeaderParameterList);
+               }
+           
+               private Optional<DocParameter> buildJsonRequestBody(final JsonObject requestBody, final JsonObject docRoot) {
+          -        JsonObject schema = Optional.ofNullable(requestBody)
+          -                .map(body -> body.getAsJsonObject("content"))
+          -                .map(content -> content.getAsJsonObject("application/json"))
+          -                .map(mediaType -> mediaType.get(SCHEMA))
+          -                .filter(JsonElement::isJsonObject)
+          -                .map(JsonElement::getAsJsonObject)
+          +        JsonObject schema = readJsonObject(requestBody, "content")
+          +                .flatMap(content -> readJsonObject(content, "application/json"))
+          +                .flatMap(mediaType -> readJsonObject(mediaType, SCHEMA))
+                           .orElse(null);
+                   if (Objects.isNull(schema)) {
+                       return Optional.empty();
+          @@ -296,7 +302,7 @@ public class SwaggerDocParser implements DocParser {
+                       return Optional.empty();
+                   }
+                   DocParameter body = new DocParameter();
+          -        body.setName("Request body");
+          +        body.setName(REQUEST_BODY_GROUP_LABEL);
+                   body.setType(OBJECT);
+                   JsonElement required = requestBody.get(REQUIRED);
+                   body.setRequired(Objects.nonNull(required) && required.isJsonPrimitive() && required.getAsJsonPrimitive().isBoolean() && required.getAsBoolean());
+          @@ -360,9 +366,23 @@ public class SwaggerDocParser implements DocParser {
+                   parameter.setRequired(required);
+                   readPrimitiveString(field, DESCRIPTION).ifPresent(parameter::setDescription);
+                   readPrimitiveString(field, SCHEMA_MAX_LENGTH).ifPresent(parameter::setMaxLength);
+          +        // OpenAPI 3.0 Reference Objects ignore sibling annotations.
+          +        JsonObject exampleSource = readPrimitiveString(docRoot, "openapi").filter(version -> version.startsWith("3.0.")).isPresent()
+          +                ? field : propertySchema;
+          +        Optional.ofNullable(exampleSource.get("example"))
+          +                .or(() -> Optional.ofNullable(field.get("example")))
+          +                .map(example -> REQUEST_BODY_EXAMPLE_GSON.fromJson(example, Object.class))
+          +                .ifPresent(parameter::setExample);
+          +        readPrimitiveString(exampleSource, "x-example")
+          +                .or(() -> readPrimitiveString(field, "x-example"))
+          +                .ifPresent(parameter::setXExample);
+                   return Optional.of(parameter);
+               }
+           
+          +    private Optional<JsonObject> readJsonObject(final JsonObject parent, final String name) {
+          +        return Optional.ofNullable(parent.get(name)).filter(JsonElement::isJsonObject).map(JsonElement::getAsJsonObject);
+          +    }
+          +
+               private Optional<String> readPrimitiveString(final JsonObject field, final String name) {
+                   return Optional.ofNullable(field.get(name)).filter(JsonElement::isJsonPrimitive).map(JsonElement::getAsString);
+               }
+          diff --git a/shenyu-admin/src/test/java/org/apache/shenyu/admin/service/manager/impl/SwaggerDocRequestBodyTest.java b/shenyu-admin/src/test/java/org/apache/shenyu/admin/service/manager/impl/SwaggerDocRequestBodyTest.java
+          index 6e5877a..7f4a5be 100644
+          --- a/shenyu-admin/src/test/java/org/apache/shenyu/admin/service/manager/impl/SwaggerDocRequestBodyTest.java
+          +++ b/shenyu-admin/src/test/java/org/apache/shenyu/admin/service/manager/impl/SwaggerDocRequestBodyTest.java
+          @@ -32,6 +32,7 @@ import java.util.Objects;
+           
+           import static org.junit.jupiter.api.Assertions.assertEquals;
+           import static org.junit.jupiter.api.Assertions.assertFalse;
+          +import static org.junit.jupiter.api.Assertions.assertNotEquals;
+           import static org.junit.jupiter.api.Assertions.assertTrue;
+           
+           class SwaggerDocRequestBodyTest {
+          @@ -70,12 +71,73 @@ class SwaggerDocRequestBodyTest {
+               @ValueSource(strings = {
+                   "\"requestBody\":{\"content\":{\"text/plain\":{\"schema\":{\"type\":\"object\",\"properties\":{\"body\":{\"type\":\"string\"}}}}}},",
+                   "\"requestBody\":{\"content\":{\"application/json\":{\"schema\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}}}},",
+          -        "\"requestBody\":{\"content\":{\"application/json\":{\"schema\":{\"$ref\":\"#/components/schemas/\"}}}},"
+          +        "\"requestBody\":{\"content\":{\"application/json\":{\"schema\":{\"$ref\":\"#/components/schemas/\"}}}},",
+          +        "\"requestBody\":null,",
+          +        "\"requestBody\":{\"content\":[]},",
+          +        "\"requestBody\":{\"content\":{\"application/json\":true}},"
+               })
+               void retainsOperationParametersWithoutSupportedBody(final String requestBody) {
+                   assertEquals(List.of("code"), existingAndBody(requestBody).stream().map(DocParameter::getName).toList());
+               }
+           
+          +    @ParameterizedTest
+          +    @ValueSource(strings = {"example", "x-example"})
+          +    void preservesRequestBodyFieldExample(final String keyword) {
+          +        DocParameter body = existingAndBody("""
+          +                "requestBody":{"content":{"application/json":{"schema":{"properties":{
+          +                    "code":{"type":"string","%s":"order-42"}
+          +                }}}}},
+          +                """.formatted(keyword)).get(1);
+          +        assertEquals("order-42", body.getRefs().get(0).getExample());
+          +    }
+          +
+          +    @Test
+          +    void preservesExampleAndXExampleSeparately() {
+          +        DocParameter body = existingAndBody("""
+          +                "requestBody":{"content":{"application/json":{"schema":{"properties":{
+          +                    "code":{"type":"string","example":"order-42","x-example":"legacy-order"}
+          +                }}}}},
+          +                """).get(1);
+          +        DocParameter field = body.getRefs().get(0);
+          +        assertEquals("order-42", field.getExample());
+          +        assertEquals("legacy-order", field.getXExample());
+          +    }
+          +
+          +    @Test
+          +    void preservesInt64PrecisionInRequestBodyExamples() {
+          +        DocParameter body = existingAndBody("""
+          +                "requestBody":{"content":{"application/json":{"schema":{"properties":{
+          +                    "id":{"type":"integer","format":"int64","example":9007199254740993},
+          +                    "ids":{"type":"array","items":{"type":"integer","format":"int64"},"example":[9007199254740993]}
+          +                }}}}},
+          +                """).get(1);
+          +        assertEquals(List.of("9007199254740993", "[9007199254740993]"),
+          +                body.getRefs().stream().map(DocParameter::getExample).toList());
+          +    }
+          +
+          +    @ParameterizedTest
+          +    @CsvSource({
+          +        "3.0.3, example, component-code",
+          +        "3.0.3, x-example, component-code",
+          +        "3.1.0, example, local-code",
+          +        "3.1.0, x-example, local-code"
+          +    })
+          +    void readsExamplesOnReferencedRequestBodyFields(final String version, final String keyword, final String expectedExample) {
+          +        DocItem document = parseDocItem("""
+          +                {"openapi":"%s","info":{"title":"Orders","version":"1"},
+          +                 "paths":{"/orders":{"post":{
+          +                   "requestBody":{"content":{"application/json":{"schema":{"type":"object","properties":{
+          +                     "local":{"$ref":"#/components/schemas/Code","%s":"local-code"},
+          +                     "inherited":{"$ref":"#/components/schemas/Code"}
+          +                   }}}}},
+          +                   "responses":{"201":{"description":"Created"}}
+          +                 }}},
+          +                 "components":{"schemas":{"Code":{"type":"string","%s":"component-code"}}}}
+          +                """.formatted(version, keyword, keyword));
+          +        DocParameter body = document.getRequestParameters().get(0);
+          +        assertEquals(List.of(expectedExample, "component-code"), body.getRefs().stream().map(DocParameter::getExample).toList());
+          +    }
+          +
+               @Test
+               void keepsOperationParameterWhenABodyFieldHasTheSameName() {
+                   List<DocParameter> parameters = existingAndBody("""
+          @@ -89,6 +151,24 @@ class SwaggerDocRequestBodyTest {
+                   assertEquals("integer", parameters.get(1).getRefs().get(0).getType());
+               }
+           
+          +    @Test
+          +    void preservesSameNamedRequestBodyGroupAndOperationParameterAfterStorage() {
+          +        DocItem document = parseDocItem("""
+          +                {"openapi":"3.0.3","info":{"title":"Orders","version":"1"},
+          +                 "paths":{"/orders":{"post":{
+          +                   "parameters":[{"name":"Request body","in":"query","schema":{"type":"string"}}],
+          +                   "requestBody":{"content":{"application/json":{"schema":{"type":"object","properties":{"code":{"type":"integer"}}}}}},
+          +                   "responses":{"201":{"description":"Created"}}
+          +                 }}}}
+          +                """);
+          +        List<DocParameter> stored = JsonUtils.jsonToObject(JsonUtils.toJson(document), DocItem.class).getRequestParameters();
+          +        assertEquals(List.of("Request body", "Request body"), stored.stream().map(DocParameter::getName).toList());
+          +        assertNotEquals(stored.get(0).getId(), stored.get(1).getId());
+          +        assertEquals("string", stored.get(0).getType());
+          +        assertEquals("object", stored.get(1).getType());
+          +        assertEquals(List.of("code"), stored.get(1).getRefs().stream().map(DocParameter::getName).toList());
+          +    }
+          +
+               @Test
+               void keepsOperationWhenTheRequestBodySchemaIsBoolean() {
+                   assertEquals(List.of("code"), existingAndBody("""
+          PROOF_PATCH_EOF
+          cat > "/tmp/regression-8650.patch" <<'PROOF_PATCH_EOF'
+          diff --git a/shenyu-admin/src/test/java/org/apache/shenyu/admin/service/manager/impl/SwaggerDocRequestBodyTest.java b/shenyu-admin/src/test/java/org/apache/shenyu/admin/service/manager/impl/SwaggerDocRequestBodyTest.java
+          index 7f4a5be..eb3dd41 100644
+          --- a/shenyu-admin/src/test/java/org/apache/shenyu/admin/service/manager/impl/SwaggerDocRequestBodyTest.java
+          +++ b/shenyu-admin/src/test/java/org/apache/shenyu/admin/service/manager/impl/SwaggerDocRequestBodyTest.java
+          @@ -115,6 +115,43 @@ class SwaggerDocRequestBodyTest {
+                           body.getRefs().stream().map(DocParameter::getExample).toList());
+               }
+           
+          +    @ParameterizedTest
+          +    @CsvSource(delimiter = '|', textBlock = """
+          +        "type":"object" | {"labels":["sales,eu","priority"],"id":9007199254740993}
+          +        "type":"array","items":{"type":"object"} | [{"label":"sales,eu","id":9007199254740993},{"label":"priority","id":42}]
+          +        """)
+          +    void preservesStructuredRequestBodyExampleInTheStoredDocument(final String schema, final String example) {
+          +        DocItem document = parseDocItem("""
+          +                {"openapi":"3.1.0","info":{"title":"Orders","version":"1"},
+          +                 "paths":{"/orders":{"post":{
+          +                   "requestBody":{"content":{"application/json":{"schema":{"type":"object","properties":{
+          +                     "data":{%s,"example":%s}
+          +                   }}}}},
+          +                   "responses":{"201":{"description":"Created"}}
+          +                 }}}}
+          +                """.formatted(schema, example));
+          +        assertEquals(example, document.getRequestParameters().get(0).getRefs().get(0).getExample());
+          +
+          +        DocItem stored = JsonUtils.jsonToObject(JsonUtils.toJson(document), DocItem.class);
+          +        assertEquals(example, stored.getRequestParameters().get(0).getRefs().get(0).getExample());
+          +    }
+          +
+          +    @Test
+          +    void distinguishesAnEmptyRequestBodyExampleFromAnAbsentExample() {
+          +        DocParameter body = existingAndBody("""
+          +                "requestBody":{"content":{"application/json":{"schema":{"type":"object","properties":{
+          +                    "empty":{"type":"array","items":{"type":"string"},"example":[],"x-example":"empty-fallback"},
+          +                    "absent":{"type":"array","items":{"type":"string"},"x-example":"absent-fallback"}
+          +                }}}}},
+          +                """).get(1);
+          +        assertEquals(List.of("[]", "absent-fallback"), body.getRefs().stream().map(DocParameter::getExample).toList());
+          +        assertEquals(List.of("empty-fallback", "absent-fallback"), body.getRefs().stream().map(DocParameter::getXExample).toList());
+          +
+          +        DocParameter stored = JsonUtils.jsonToObject(JsonUtils.toJson(body), DocParameter.class);
+          +        assertEquals(List.of("[]", "absent-fallback"), stored.getRefs().stream().map(DocParameter::getExample).toList());
+          +        assertEquals(List.of("empty-fallback", "absent-fallback"), stored.getRefs().stream().map(DocParameter::getXExample).toList());
+          +    }
+          +
+               @ParameterizedTest
+               @CsvSource({
+                   "3.0.3, example, component-code",
+          PROOF_PATCH_EOF
+          git apply --check /tmp/previous-8650.patch
+          git apply /tmp/previous-8650.patch
+          git apply --check /tmp/regression-8650.patch
+          git apply /tmp/regression-8650.patch
+          git hash-object shenyu-admin/src/test/java/org/apache/shenyu/admin/service/manager/impl/SwaggerDocRequestBodyTest.java | grep '^eb3dd41bbec661e039272053ea24cf9323db4303$'
+          exitcode=0
+          ./mvnw -B -ntp -T 2 -pl shenyu-admin -am test -Djacoco.skip=true -Dsurefire.failIfNoSpecifiedTests=false '-Dtest=SwaggerDocRequestBodyTest#preservesStructuredRequestBodyExampleInTheStoredDocument+distinguishesAnEmptyRequestBodyExampleFromAnAbsentExample' || exitcode=$?
+          test "$exitcode" -ne 0
+          python3 - <<'PY_EOF'
+          import glob
+          import xml.etree.ElementTree as ET
+          p, = glob.glob('shenyu-admin/target/surefire-reports/TEST-*SwaggerDocRequestBodyTest.xml')
+          r = ET.parse(p).getroot()
+          assert r.attrib['tests'] == '3' and r.attrib['failures'] == '3' and r.attrib['errors'] == '0', r.attrib
+          for t in r.findall('testcase'):
+              assert t.find('failure') is not None and t.attrib['name'].startswith(('preservesStructuredRequestBodyExampleInTheStoredDocument','distinguishesAnEmptyRequestBodyExampleFromAnAbsentExample')), t.attrib
+              print(t.attrib['name'], 'failed as expected')
+          PY_EOF
+  final-focused:
+    name: Final Admin focused tests and Checkstyle
+    if: github.repository_owner == 'wozhenbang2004'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: '8c58cd57102ec5844c55ca7fc93c6a82b035681d'
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: Run exact candidate proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "8c58cd57102ec5844c55ca7fc93c6a82b035681d"
+          cat > "/tmp/final-8650.patch" <<'PROOF_PATCH_EOF'
+          diff --git a/shenyu-admin/src/main/java/org/apache/shenyu/admin/service/manager/impl/SwaggerDocParser.java b/shenyu-admin/src/main/java/org/apache/shenyu/admin/service/manager/impl/SwaggerDocParser.java
+          index 3fff1e6..dcd8761 100644
+          --- a/shenyu-admin/src/main/java/org/apache/shenyu/admin/service/manager/impl/SwaggerDocParser.java
+          +++ b/shenyu-admin/src/main/java/org/apache/shenyu/admin/service/manager/impl/SwaggerDocParser.java
+          @@ -56,6 +56,9 @@ public class SwaggerDocParser implements DocParser {
+           
+               private static final String OBJECT = "object";
+           
+          +    // The synthetic group's ID distinguishes it from a same-named operation parameter.
+          +    private static final String REQUEST_BODY_GROUP_LABEL = "Request body";
+          +
+               private static final String PROPERTIES = "properties";
+           
+               private static final String REQUIRED = "required";
+          @@ -270,19 +273,16 @@ public class SwaggerDocParser implements DocParser {
+                       .collect(Collectors.toCollection(ArrayList::new));
+           
+                   if (version == SwaggerVersion.V3) {
+          -            buildJsonRequestBody(docInfo.getAsJsonObject("requestBody"), docRoot).ifPresent(requestParameterList::add);
+          +            readJsonObject(docInfo, "requestBody").flatMap(body -> buildJsonRequestBody(body, docRoot)).ifPresent(requestParameterList::add);
+                   }
+                   docItem.setRequestParameters(requestParameterList);
+                   docItem.setRequestHeaders(docHeaderParameterList);
+               }
+           
+               private Optional<DocParameter> buildJsonRequestBody(final JsonObject requestBody, final JsonObject docRoot) {
+          -        JsonObject schema = Optional.ofNullable(requestBody)
+          -                .map(body -> body.getAsJsonObject("content"))
+          -                .map(content -> content.getAsJsonObject("application/json"))
+          -                .map(mediaType -> mediaType.get(SCHEMA))
+          -                .filter(JsonElement::isJsonObject)
+          -                .map(JsonElement::getAsJsonObject)
+          +        JsonObject schema = readJsonObject(requestBody, "content")
+          +                .flatMap(content -> readJsonObject(content, "application/json"))
+          +                .flatMap(mediaType -> readJsonObject(mediaType, SCHEMA))
+                           .orElse(null);
+                   if (Objects.isNull(schema)) {
+                       return Optional.empty();
+          @@ -296,7 +296,7 @@ public class SwaggerDocParser implements DocParser {
+                       return Optional.empty();
+                   }
+                   DocParameter body = new DocParameter();
+          -        body.setName("Request body");
+          +        body.setName(REQUEST_BODY_GROUP_LABEL);
+                   body.setType(OBJECT);
+                   JsonElement required = requestBody.get(REQUIRED);
+                   body.setRequired(Objects.nonNull(required) && required.isJsonPrimitive() && required.getAsJsonPrimitive().isBoolean() && required.getAsBoolean());
+          @@ -360,9 +360,24 @@ public class SwaggerDocParser implements DocParser {
+                   parameter.setRequired(required);
+                   readPrimitiveString(field, DESCRIPTION).ifPresent(parameter::setDescription);
+                   readPrimitiveString(field, SCHEMA_MAX_LENGTH).ifPresent(parameter::setMaxLength);
+          +        // OpenAPI 3.0 Reference Objects ignore sibling annotations.
+          +        JsonObject exampleSource = readPrimitiveString(docRoot, "openapi").filter(version -> version.startsWith("3.0.")).isPresent()
+          +                ? field : propertySchema;
+          +        Optional.ofNullable(exampleSource.get("example"))
+          +                .or(() -> Optional.ofNullable(field.get("example")))
+          +                .filter(example -> !example.isJsonNull())
+          +                .map(example -> example.isJsonPrimitive() ? example.getAsString() : example.toString())
+          +                .ifPresent(parameter::setExample);
+          +        readPrimitiveString(exampleSource, "x-example")
+          +                .or(() -> readPrimitiveString(field, "x-example"))
+          +                .ifPresent(parameter::setXExample);
+                   return Optional.of(parameter);
+               }
+           
+          +    private Optional<JsonObject> readJsonObject(final JsonObject parent, final String name) {
+          +        return Optional.ofNullable(parent.get(name)).filter(JsonElement::isJsonObject).map(JsonElement::getAsJsonObject);
+          +    }
+          +
+               private Optional<String> readPrimitiveString(final JsonObject field, final String name) {
+                   return Optional.ofNullable(field.get(name)).filter(JsonElement::isJsonPrimitive).map(JsonElement::getAsString);
+               }
+          diff --git a/shenyu-admin/src/test/java/org/apache/shenyu/admin/service/manager/impl/SwaggerDocRequestBodyTest.java b/shenyu-admin/src/test/java/org/apache/shenyu/admin/service/manager/impl/SwaggerDocRequestBodyTest.java
+          index 6e5877a..eb3dd41 100644
+          --- a/shenyu-admin/src/test/java/org/apache/shenyu/admin/service/manager/impl/SwaggerDocRequestBodyTest.java
+          +++ b/shenyu-admin/src/test/java/org/apache/shenyu/admin/service/manager/impl/SwaggerDocRequestBodyTest.java
+          @@ -32,6 +32,7 @@ import java.util.Objects;
+           
+           import static org.junit.jupiter.api.Assertions.assertEquals;
+           import static org.junit.jupiter.api.Assertions.assertFalse;
+          +import static org.junit.jupiter.api.Assertions.assertNotEquals;
+           import static org.junit.jupiter.api.Assertions.assertTrue;
+           
+           class SwaggerDocRequestBodyTest {
+          @@ -70,12 +71,110 @@ class SwaggerDocRequestBodyTest {
+               @ValueSource(strings = {
+                   "\"requestBody\":{\"content\":{\"text/plain\":{\"schema\":{\"type\":\"object\",\"properties\":{\"body\":{\"type\":\"string\"}}}}}},",
+                   "\"requestBody\":{\"content\":{\"application/json\":{\"schema\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}}}},",
+          -        "\"requestBody\":{\"content\":{\"application/json\":{\"schema\":{\"$ref\":\"#/components/schemas/\"}}}},"
+          +        "\"requestBody\":{\"content\":{\"application/json\":{\"schema\":{\"$ref\":\"#/components/schemas/\"}}}},",
+          +        "\"requestBody\":null,",
+          +        "\"requestBody\":{\"content\":[]},",
+          +        "\"requestBody\":{\"content\":{\"application/json\":true}},"
+               })
+               void retainsOperationParametersWithoutSupportedBody(final String requestBody) {
+                   assertEquals(List.of("code"), existingAndBody(requestBody).stream().map(DocParameter::getName).toList());
+               }
+           
+          +    @ParameterizedTest
+          +    @ValueSource(strings = {"example", "x-example"})
+          +    void preservesRequestBodyFieldExample(final String keyword) {
+          +        DocParameter body = existingAndBody("""
+          +                "requestBody":{"content":{"application/json":{"schema":{"properties":{
+          +                    "code":{"type":"string","%s":"order-42"}
+          +                }}}}},
+          +                """.formatted(keyword)).get(1);
+          +        assertEquals("order-42", body.getRefs().get(0).getExample());
+          +    }
+          +
+          +    @Test
+          +    void preservesExampleAndXExampleSeparately() {
+          +        DocParameter body = existingAndBody("""
+          +                "requestBody":{"content":{"application/json":{"schema":{"properties":{
+          +                    "code":{"type":"string","example":"order-42","x-example":"legacy-order"}
+          +                }}}}},
+          +                """).get(1);
+          +        DocParameter field = body.getRefs().get(0);
+          +        assertEquals("order-42", field.getExample());
+          +        assertEquals("legacy-order", field.getXExample());
+          +    }
+          +
+          +    @Test
+          +    void preservesInt64PrecisionInRequestBodyExamples() {
+          +        DocParameter body = existingAndBody("""
+          +                "requestBody":{"content":{"application/json":{"schema":{"properties":{
+          +                    "id":{"type":"integer","format":"int64","example":9007199254740993},
+          +                    "ids":{"type":"array","items":{"type":"integer","format":"int64"},"example":[9007199254740993]}
+          +                }}}}},
+          +                """).get(1);
+          +        assertEquals(List.of("9007199254740993", "[9007199254740993]"),
+          +                body.getRefs().stream().map(DocParameter::getExample).toList());
+          +    }
+          +
+          +    @ParameterizedTest
+          +    @CsvSource(delimiter = '|', textBlock = """
+          +        "type":"object" | {"labels":["sales,eu","priority"],"id":9007199254740993}
+          +        "type":"array","items":{"type":"object"} | [{"label":"sales,eu","id":9007199254740993},{"label":"priority","id":42}]
+          +        """)
+          +    void preservesStructuredRequestBodyExampleInTheStoredDocument(final String schema, final String example) {
+          +        DocItem document = parseDocItem("""
+          +                {"openapi":"3.1.0","info":{"title":"Orders","version":"1"},
+          +                 "paths":{"/orders":{"post":{
+          +                   "requestBody":{"content":{"application/json":{"schema":{"type":"object","properties":{
+          +                     "data":{%s,"example":%s}
+          +                   }}}}},
+          +                   "responses":{"201":{"description":"Created"}}
+          +                 }}}}
+          +                """.formatted(schema, example));
+          +        assertEquals(example, document.getRequestParameters().get(0).getRefs().get(0).getExample());
+          +
+          +        DocItem stored = JsonUtils.jsonToObject(JsonUtils.toJson(document), DocItem.class);
+          +        assertEquals(example, stored.getRequestParameters().get(0).getRefs().get(0).getExample());
+          +    }
+          +
+          +    @Test
+          +    void distinguishesAnEmptyRequestBodyExampleFromAnAbsentExample() {
+          +        DocParameter body = existingAndBody("""
+          +                "requestBody":{"content":{"application/json":{"schema":{"type":"object","properties":{
+          +                    "empty":{"type":"array","items":{"type":"string"},"example":[],"x-example":"empty-fallback"},
+          +                    "absent":{"type":"array","items":{"type":"string"},"x-example":"absent-fallback"}
+          +                }}}}},
+          +                """).get(1);
+          +        assertEquals(List.of("[]", "absent-fallback"), body.getRefs().stream().map(DocParameter::getExample).toList());
+          +        assertEquals(List.of("empty-fallback", "absent-fallback"), body.getRefs().stream().map(DocParameter::getXExample).toList());
+          +
+          +        DocParameter stored = JsonUtils.jsonToObject(JsonUtils.toJson(body), DocParameter.class);
+          +        assertEquals(List.of("[]", "absent-fallback"), stored.getRefs().stream().map(DocParameter::getExample).toList());
+          +        assertEquals(List.of("empty-fallback", "absent-fallback"), stored.getRefs().stream().map(DocParameter::getXExample).toList());
+          +    }
+          +
+          +    @ParameterizedTest
+          +    @CsvSource({
+          +        "3.0.3, example, component-code",
+          +        "3.0.3, x-example, component-code",
+          +        "3.1.0, example, local-code",
+          +        "3.1.0, x-example, local-code"
+          +    })
+          +    void readsExamplesOnReferencedRequestBodyFields(final String version, final String keyword, final String expectedExample) {
+          +        DocItem document = parseDocItem("""
+          +                {"openapi":"%s","info":{"title":"Orders","version":"1"},
+          +                 "paths":{"/orders":{"post":{
+          +                   "requestBody":{"content":{"application/json":{"schema":{"type":"object","properties":{
+          +                     "local":{"$ref":"#/components/schemas/Code","%s":"local-code"},
+          +                     "inherited":{"$ref":"#/components/schemas/Code"}
+          +                   }}}}},
+          +                   "responses":{"201":{"description":"Created"}}
+          +                 }}},
+          +                 "components":{"schemas":{"Code":{"type":"string","%s":"component-code"}}}}
+          +                """.formatted(version, keyword, keyword));
+          +        DocParameter body = document.getRequestParameters().get(0);
+          +        assertEquals(List.of(expectedExample, "component-code"), body.getRefs().stream().map(DocParameter::getExample).toList());
+          +    }
+          +
+               @Test
+               void keepsOperationParameterWhenABodyFieldHasTheSameName() {
+                   List<DocParameter> parameters = existingAndBody("""
+          @@ -89,6 +188,24 @@ class SwaggerDocRequestBodyTest {
+                   assertEquals("integer", parameters.get(1).getRefs().get(0).getType());
+               }
+           
+          +    @Test
+          +    void preservesSameNamedRequestBodyGroupAndOperationParameterAfterStorage() {
+          +        DocItem document = parseDocItem("""
+          +                {"openapi":"3.0.3","info":{"title":"Orders","version":"1"},
+          +                 "paths":{"/orders":{"post":{
+          +                   "parameters":[{"name":"Request body","in":"query","schema":{"type":"string"}}],
+          +                   "requestBody":{"content":{"application/json":{"schema":{"type":"object","properties":{"code":{"type":"integer"}}}}}},
+          +                   "responses":{"201":{"description":"Created"}}
+          +                 }}}}
+          +                """);
+          +        List<DocParameter> stored = JsonUtils.jsonToObject(JsonUtils.toJson(document), DocItem.class).getRequestParameters();
+          +        assertEquals(List.of("Request body", "Request body"), stored.stream().map(DocParameter::getName).toList());
+          +        assertNotEquals(stored.get(0).getId(), stored.get(1).getId());
+          +        assertEquals("string", stored.get(0).getType());
+          +        assertEquals("object", stored.get(1).getType());
+          +        assertEquals(List.of("code"), stored.get(1).getRefs().stream().map(DocParameter::getName).toList());
+          +    }
+          +
+               @Test
+               void keepsOperationWhenTheRequestBodySchemaIsBoolean() {
+                   assertEquals(List.of("code"), existingAndBody("""
+          PROOF_PATCH_EOF
+          git apply --check /tmp/final-8650.patch
+          git apply /tmp/final-8650.patch
+          git hash-object shenyu-admin/src/main/java/org/apache/shenyu/admin/service/manager/impl/SwaggerDocParser.java | grep '^dcd8761394efe5ada62b602a11da0d184c59493f$'
+          git hash-object shenyu-admin/src/test/java/org/apache/shenyu/admin/service/manager/impl/SwaggerDocRequestBodyTest.java | grep '^eb3dd41bbec661e039272053ea24cf9323db4303$'
+          ./mvnw -B -ntp -T 2 -pl shenyu-admin -am test -Djacoco.skip=true -Dsurefire.failIfNoSpecifiedTests=false -Dtest=SwaggerDocRequestBodyTest,SwaggerDocParserTest,DocManagerImplTest,SwaggerDocManagerImplTest,RegisterApiDocServiceImplTest
+          ./mvnw -B -ntp -pl shenyu-admin checkstyle:check
