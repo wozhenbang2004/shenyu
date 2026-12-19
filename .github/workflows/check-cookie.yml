@@ -1,0 +1,33 @@
+name: Verify Spring SDK cookie
+on:
+  push:
+    branches: [ci/check-cookie-51196536]
+permissions:
+  contents: read
+jobs:
+  sdk:
+    if: github.repository == 'wozhenbang2004/shenyu'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        java: [17, 21]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 5119653696b7cf18e9735cefcae8177a344f1683
+          persist-credentials: false
+      - run: git rev-parse HEAD
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+          cache: maven
+      - run: java -version
+      - run: bash .github/scripts/ensure-maven-wrapper.sh
+      - name: SDK and reactor dependencies
+        run: bash .github/scripts/maven-with-retry.sh ./mvnw -B -ntp -Dmaven.compiler.release=${{ matrix.java }} -pl shenyu-sdk/shenyu-sdk-spring -am clean test
+      - name: Check Apache licenses
+        if: matrix.java == 17
+        run: ./mvnw -B -ntp -Dmaven.compiler.release=17 -pl shenyu-sdk/shenyu-sdk-spring -am apache-rat:check
