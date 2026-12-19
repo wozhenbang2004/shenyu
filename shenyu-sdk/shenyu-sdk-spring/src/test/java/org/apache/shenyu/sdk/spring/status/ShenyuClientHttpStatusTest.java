@@ -27,6 +27,7 @@ import org.apache.shenyu.sdk.spring.EnableShenyuClients;
 import org.apache.shenyu.sdk.spring.FallbackFactory;
 import org.apache.shenyu.sdk.spring.NoFallbackAvailableException;
 import org.apache.shenyu.sdk.spring.ShenyuClient;
+import org.apache.shenyu.sdk.spring.annotation.PathVariableParameterProcessor;
 import org.apache.shenyu.sdk.spring.annotation.RequestHeaderParameterProcessor;
 import org.apache.shenyu.sdk.spring.support.SpringMvcContract;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -35,6 +36,7 @@ import org.springframework.context.annotation.AnnotationConfigApplicationContext
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.MapPropertySource;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.client.HttpClientErrorException;
 
@@ -42,6 +44,7 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -162,6 +165,20 @@ class ShenyuClientHttpStatusTest {
         });
     }
 
+    @ParameterizedTest
+    @EnumSource(Transport.class)
+    void sendsDistinctSegmentsForSimilarPathVariableNames(final Transport transport) throws Exception {
+        withProxy(transport, context -> {
+            final StatusClient client = context.getBean(StatusClient.class);
+            final Map<String, String> variables = new LinkedHashMap<>();
+            variables.put("order.id", "first");
+            variables.put("order_id", "second");
+            assertAll(
+                    () -> assertEquals(42, client.readOrder("first", "second")),
+                    () -> assertEquals(42, client.readOrderByMap(variables)));
+        });
+    }
+
     private static void assertOriginTimeout(final Throwable cause) {
         final HttpClientErrorException failure = assertInstanceOf(HttpClientErrorException.class, cause);
         assertEquals(ORIGIN_TIMEOUT, failure.getStatusCode().value());
@@ -178,6 +195,7 @@ class ShenyuClientHttpStatusTest {
             serveBody(server, "/item", 200, "application/json", "{\"name\":\"sample\"}");
             serveBody(server, "/items", 200, "application/json", "[{\"name\":\"sample\"}]");
             serveBody(server, "/item-groups", 200, "application/json", "{\"group\":[{\"name\":\"sample\"}]}");
+            serve(server, "/orders/first/second", 200);
             serve(server, "/timeout", ORIGIN_TIMEOUT);
             serve(server, "/unavailable", 503);
             serveBody(server, "/text", 200, PLAIN_TEXT, TEXT);
@@ -195,7 +213,7 @@ class ShenyuClientHttpStatusTest {
             context.getEnvironment().getPropertySources().addFirst(new MapPropertySource(
                     "sdk-status-test", Collections.singletonMap("sdk.status.test.url", "http://" + address + basePath)));
             context.register(ClientConfiguration.class, SpringMvcContract.class, StatusFallbackFactory.class, ThrowingFallback.class);
-            context.register(RequestHeaderParameterProcessor.class);
+            context.register(RequestHeaderParameterProcessor.class, PathVariableParameterProcessor.class);
             context.getBeanFactory().registerSingleton("shenyuSdkClient", client);
             context.refresh();
             test.accept(context);
@@ -274,6 +292,12 @@ class ShenyuClientHttpStatusTest {
 
         @GetMapping("/headers")
         String readHeaderMap(@RequestHeader Map<String, String> headers);
+
+        @GetMapping("/orders/{order.id}/{order_id}")
+        Integer readOrder(@PathVariable("order.id") String orderId, @PathVariable("order_id") String other);
+
+        @GetMapping("/orders/{order.id}/{order_id}")
+        Integer readOrderByMap(@PathVariable Map<String, String> variables);
 
         @GetMapping("/item")
         Item readItem();
