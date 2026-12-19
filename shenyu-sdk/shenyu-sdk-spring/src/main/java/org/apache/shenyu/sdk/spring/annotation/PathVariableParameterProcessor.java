@@ -17,7 +17,6 @@
 
 package org.apache.shenyu.sdk.spring.annotation;
 
-import org.apache.commons.lang3.RegExUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.sdk.core.ShenyuRequest;
 import org.apache.shenyu.sdk.core.common.RequestTemplate;
@@ -66,12 +65,10 @@ public class PathVariableParameterProcessor implements AnnotatedParameterProcess
         checkState(arg instanceof String && StringUtils.isNotBlank(name) || arg instanceof Map,
             "PathVariable Object class pls is String or Map<String, String> and PathVariable annotation value could not be empty when String class at the method %s.", requestTemplate.getMethod());
 
-        if (arg instanceof String) {
+        if (arg instanceof String value) {
             String varName = "{" + name + "}";
-            String varNameRegex = "\\{" + name + "\\}";
             if (shenyuRequest.getUrl().contains(varName)) {
-                shenyuRequest.setUrl(RegExUtils.replaceAll(shenyuRequest.getUrl(), varNameRegex,
-                        Matcher.quoteReplacement(encodePathVariable(String.valueOf(arg)))));
+                shenyuRequest.setUrl(shenyuRequest.getUrl().replace(varName, encodePathVariable(value)));
             }
             return true;
         }
@@ -79,12 +76,10 @@ public class PathVariableParameterProcessor implements AnnotatedParameterProcess
         for (Map.Entry<?, ?> entry : ((Map<?, ?>) arg).entrySet()) {
             final Object key = entry.getKey();
             final Object value = entry.getValue();
-            if (key instanceof String && value instanceof String) {
+            if (key instanceof String && value instanceof String pathValue) {
                 String varName = "{" + key + "}";
-                String varNameRegex = "\\{" + key + "\\}";
                 if (url.contains(varName)) {
-                    url = RegExUtils.replaceAll(url, varNameRegex,
-                            Matcher.quoteReplacement(encodePathVariable((String) value)));
+                    url = url.replace(varName, encodePathVariable(pathValue));
                 }
             }
         }
