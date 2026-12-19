@@ -128,6 +128,24 @@ public class PathVariableParameterProcessorTest {
 
     @ParameterizedTest
     @CsvSource({
+        "order.id, /items/{order.id}/{order_id}/{order.id}",
+        "order+id, /items/{order+id}/{order_id}/{order+id}"
+    })
+    public void replacesOnlyTheExactPathVariableName(final String name, final String url) {
+        final PathVariable path = mock(PathVariable.class);
+        when(path.value()).thenReturn(name);
+        final ShenyuRequest request = newIdRequest();
+        request.setUrl(url);
+        processor.processArgument(request, path, "A B");
+        assertEquals("/items/A%20B/{order_id}/A%20B", request.getUrl());
+
+        request.setUrl(url);
+        processor.processArgument(request, path, Map.of(name, "A B"));
+        assertEquals("/items/A%20B/{order_id}/A%20B", request.getUrl());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
         "a b?c#d%e, a%20b%3Fc%23d%25e",
         "a b?c#d, a%20b%3Fc%23d",
         "中, %E4%B8%AD",
