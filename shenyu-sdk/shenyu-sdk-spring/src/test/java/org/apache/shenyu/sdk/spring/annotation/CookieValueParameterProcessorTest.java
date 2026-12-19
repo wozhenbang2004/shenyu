@@ -39,6 +39,7 @@ import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 import org.springframework.http.HttpHeaders;
 import org.springframework.web.bind.annotation.CookieValue;
+import org.springframework.web.bind.annotation.ValueConstants;
 
 /**
  * {@link CookieValue} process test.
@@ -78,6 +79,36 @@ public class CookieValueParameterProcessorTest {
         final CookieValue cookie = spy(CookieValue.class);
         when(cookie.value()).thenReturn("");
         assertThrows(IllegalStateException.class, () -> processor.processArgument(request, cookie, ""));
+    }
+
+    @Test
+    public void omitsAbsentOptionalCookieAndKeepsExplicitValues() {
+        final CookieValue cookie = mock(CookieValue.class);
+        when(cookie.value()).thenReturn("locale");
+        when(cookie.required()).thenReturn(false);
+        when(cookie.defaultValue()).thenReturn(ValueConstants.DEFAULT_NONE);
+        headers.put(HttpHeaders.COOKIE, Collections.singletonList("theme=dark"));
+
+        processor.processArgument(request, cookie, null);
+        assertEquals(Collections.singletonList("theme=dark"), headers.get(HttpHeaders.COOKIE));
+
+        processor.processArgument(request, cookie, "null");
+        assertEquals(Arrays.asList("theme=dark", "locale=null"), headers.get(HttpHeaders.COOKIE));
+    }
+
+    @Test
+    public void omitsNullForRequiredCookieOnlyWhenDefaulted() {
+        final CookieValue cookie = mock(CookieValue.class);
+        when(cookie.value()).thenReturn("locale");
+        when(cookie.required()).thenReturn(true);
+        when(cookie.defaultValue()).thenReturn("en");
+
+        processor.processArgument(request, cookie, null);
+        assertTrue(headers.isEmpty());
+
+        when(cookie.defaultValue()).thenReturn(ValueConstants.DEFAULT_NONE);
+        processor.processArgument(request, cookie, null);
+        assertEquals(Collections.singletonList("locale=null"), headers.get(HttpHeaders.COOKIE));
     }
 
     @Test
