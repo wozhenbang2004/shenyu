@@ -1,0 +1,33 @@
+name: Verify Spring SDK java
+on:
+  push:
+    branches: [ci/check-java-5c37d648]
+permissions:
+  contents: read
+jobs:
+  sdk:
+    if: github.repository == 'wozhenbang2004/shenyu'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        java: [17, 21]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 5c37d6484418ca67f47fa1a82d283678e19a6996
+          persist-credentials: false
+      - run: git rev-parse HEAD
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+          cache: maven
+      - run: java -version
+      - run: bash .github/scripts/ensure-maven-wrapper.sh
+      - name: SDK and reactor dependencies
+        run: bash .github/scripts/maven-with-retry.sh ./mvnw -B -ntp -Dmaven.compiler.release=${{ matrix.java }} -pl shenyu-sdk/shenyu-sdk-spring -am clean test
+      - name: Check Apache licenses
+        if: matrix.java == 17
+        run: ./mvnw -B -ntp -Dmaven.compiler.release=17 -pl shenyu-sdk/shenyu-sdk-spring -am apache-rat:check
