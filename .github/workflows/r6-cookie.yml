@@ -1,0 +1,294 @@
+name: SDK and integrations cookie fbdd0c83
+on:
+  push:
+    branches: [ci/r6-cookie-fbdd0c83]
+permissions:
+  contents: read
+
+env:
+  # Checkstyle 9.3 is the version used by maven-checkstyle-plugin 3.4.0 in the build.
+  CHECKSTYLE_VERSION: '9.3'
+  CHECKSTYLE_SHA256: 02ad3307e46059a7c4f8af6c5f61f477bc5fd910e56afb145c45904c95d213ac
+
+jobs:
+  added-lines:
+    if: github.repository == 'wozhenbang2004/shenyu'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fbdd0c83ca30f68379828dde99cc25481ffb3ba3
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Confirm both revisions
+        run: |
+          git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = "fbdd0c83ca30f68379828dde99cc25481ffb3ba3"
+          test "$(git rev-parse HEAD^)" = "075ca61ed734932da39ac015eee976cb3ade02dd"
+          git diff --name-only HEAD^ HEAD -- '*/src/main/*'
+          git diff --check HEAD^ HEAD
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Confirm JDK 17
+        run: |
+          "$JAVA_HOME/bin/java" -version
+          "$JAVA_HOME/bin/java" -XshowSettings:properties -version 2>&1 | grep 'java.specification.version = 17$'
+      - name: Test the added-line filter
+        run: python3 -B .github/scripts/test-check-new-code-quality.py
+      - name: Download Checkstyle
+        run: |
+          jar="${RUNNER_TEMP}/checkstyle-${CHECKSTYLE_VERSION}-all.jar"
+          curl -fsSL --retry 3 --retry-delay 5 -o "${jar}" \
+            "https://github.com/checkstyle/checkstyle/releases/download/checkstyle-${CHECKSTYLE_VERSION}/checkstyle-${CHECKSTYLE_VERSION}-all.jar"
+          echo "${CHECKSTYLE_SHA256}  ${jar}" | sha256sum --check --strict
+          echo "CHECKSTYLE_JAR=${jar}" >> "${GITHUB_ENV}"
+      - name: Report findings on added lines
+        env:
+          BASE_REF: 075ca61ed734932da39ac015eee976cb3ade02dd
+        run: |
+          python3 -B .github/scripts/check-new-code-quality.py \
+            --base "${BASE_REF}" \
+            --checkstyle-jar "${CHECKSTYLE_JAR}" \
+            --java "${JAVA_HOME}/bin/java" \
+            --mode advisory
+      - name: Require a clean result from the same filter
+        run: python3 -B .github/scripts/check-new-code-quality.py --base 075ca61ed734932da39ac015eee976cb3ade02dd --checkstyle-jar "$CHECKSTYLE_JAR" --java "$JAVA_HOME/bin/java" --mode enforce
+  sdk:
+    if: github.repository == 'wozhenbang2004/shenyu'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        java: [17, 21]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fbdd0c83ca30f68379828dde99cc25481ffb3ba3
+          persist-credentials: false
+      - run: |
+          git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = "fbdd0c83ca30f68379828dde99cc25481ffb3ba3"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+          cache: maven
+      - run: java -version
+      - run: bash .github/scripts/ensure-maven-wrapper.sh
+      - name: SDK and reactor dependencies
+        run: bash .github/scripts/maven-with-retry.sh ./mvnw -B -ntp -Dmaven.compiler.release=${{ matrix.java }} -pl shenyu-sdk/shenyu-sdk-spring -am clean test
+      - name: Check Apache licenses
+        if: matrix.java == 17
+        run: ./mvnw -B -ntp -Dmaven.compiler.release=17 -pl shenyu-sdk/shenyu-sdk-spring -am apache-rat:check
+  changes:
+    if: github.repository == 'wozhenbang2004/shenyu'
+    runs-on: ubuntu-latest
+    outputs:
+      run_integration: ${{ steps.cases.outputs.run_integration }}
+      integration_matrix: ${{ steps.cases.outputs.integration_matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fbdd0c83ca30f68379828dde99cc25481ffb3ba3
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Resolve SDK integration cases from the candidate diff
+        id: cases
+        env:
+          CI_CASE_MODE: integration
+        run: |
+          git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = "fbdd0c83ca30f68379828dde99cc25481ffb3ba3"
+          test "$(git rev-parse HEAD^)" = "075ca61ed734932da39ac015eee976cb3ade02dd"
+          git diff --name-only HEAD^ HEAD
+          export CHANGED_FILES_JSON="$(git diff --name-only HEAD^ HEAD | jq -R . | jq -sc .)"
+          bash .github/scripts/resolve-test-case-matrix.sh
+          grep -qx 'run_integration=true' "$GITHUB_OUTPUT"
+          grep -q 'shenyu-integrated-test-sdk-http' "$GITHUB_OUTPUT"
+          grep -q 'shenyu-integrated-test-sdk-apache-dubbo' "$GITHUB_OUTPUT"
+  build:
+    needs: changes
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.changes.outputs.integration_matrix || '{"include":[]}') }}
+    runs-on: ubuntu-latest
+    if: github.repository == 'wozhenbang2004/shenyu' && needs.changes.outputs.run_integration == 'true'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fbdd0c83ca30f68379828dde99cc25481ffb3ba3
+          submodules: true
+          persist-credentials: false
+      - name: Verify test revision
+        run: |
+          git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = "fbdd0c83ca30f68379828dde99cc25481ffb3ba3"
+          docker info --format '{{.ServerVersion}}'
+          docker compose version
+      - name: Free disk space
+        run: bash .github/scripts/free-disk-space.sh
+
+      - uses: ./actions/setup-java-with-retry
+        with:
+          java-version: 17
+          distribution: "temurin"
+          cache: "maven"
+          cache-dependency-path: |
+            **/pom.xml
+      - name: Ensure Maven wrapper JAR
+        shell: bash
+        run: bash .github/scripts/ensure-maven-wrapper.sh
+      - name: Build with Maven
+        shell: bash
+        run: |
+          exec bash .github/scripts/maven-with-retry.sh ./mvnw -B -T 1C clean install -Prelease,docker -Dmaven.javadoc.skip=true -Dmaven.test.skip=true
+      - name: Prepare an isolated Dubbo test environment
+        if: matrix.case == 'shenyu-integrated-test-sdk-apache-dubbo'
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          def update(path, before, after):
+              text=path.read_text()
+              assert text.count(before)==1, (path, before)
+              path.write_text(text.replace(before, after))
+          root=Path("shenyu-integrated-test/shenyu-integrated-test-sdk-apache-dubbo")
+          example=Path("shenyu-examples/shenyu-examples-dubbo/shenyu-examples-apache-dubbo-service-xml")
+          provider=Path("shenyu-examples/shenyu-examples-sdk/shenyu-examples-sdk-dubbo/shenyu-examples-sdk-apache-dubbo-provider")
+          # The provider imports this project as a library. Keep the normal jar next to its Boot jar.
+          update(example/'pom.xml', '<executable>true</executable>', '<classifier>exec</classifier><executable>true</executable>')
+          update(provider/'src/main/resources/shenyu.xml', 'http://localhost:9095', 'http://shenyu-admin:9095')
+          # Match the sibling sdk-http suite, overriding the parent POM's unconditional skip.
+          update(root/'pom.xml', '<plugins>', '<plugins><plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><configuration><skipTests>false</skipTests></configuration></plugin>')
+          compose=root/'docker-compose.yml'
+          update(compose,'      - shenyu.sync.websocket.urls=ws://shenyu-admin:9095/websocket','      - shenyu.register.serverLists=shenyu-zk:2181\n      - shenyu.sync.websocket.urls=ws://shenyu-admin:9095/websocket')
+          update(compose,'      - shenyu.register.serverLists=http://shenyu-admin:9095\n\n  shenyu-integrated-test-sdk-apache-dubbo:', '      - shenyu.register.serverLists=http://shenyu-admin:9095\n      - shenyu.sdk.server-lists=shenyu-zk:2181\n\n  shenyu-integrated-test-sdk-apache-dubbo:')
+          PY
+          git diff --stat
+          git diff --exit-code -- shenyu-sdk ':(glob)**/*.java'
+          docker compose -f shenyu-integrated-test/shenyu-integrated-test-sdk-apache-dubbo/docker-compose.yml config --services
+      - name: Resolve required example projects
+        id: examples
+        shell: bash
+        env:
+          INTEGRATION_CASE: ${{ matrix.case }}
+        run: |
+          projects=$(python3 .github/scripts/resolve-example-projects.py "$INTEGRATION_CASE")
+          printf 'projects=%s\n' "$projects" >> "$GITHUB_OUTPUT"
+
+      - name: Build examples
+        if: steps.examples.outputs.projects != ''
+        shell: bash
+        run: |
+          exec bash .github/scripts/maven-with-retry.sh ./mvnw -B -T 1C clean install -Pexample -Dmaven.javadoc.skip=true -Dmaven.test.skip=true -pl "${{ steps.examples.outputs.projects }}" -am -f ./shenyu-examples/pom.xml
+      - name: Verify provider classes and test launcher
+        if: matrix.case == 'shenyu-integrated-test-sdk-apache-dubbo'
+        run: |
+          python3 - <<'PY'
+          import io,zipfile,pathlib
+          p='shenyu-examples-sdk-apache-dubbo-provider'
+          jar=zipfile.ZipFile(next(pathlib.Path('shenyu-examples').glob('**/'+p+'/target/'+p+'.jar')))
+          inner=next(x for x in jar.namelist() if '/shenyu-examples-apache-dubbo-service-xml-' in x)
+          xml=zipfile.ZipFile(io.BytesIO(jar.read(inner)))
+          base='org/apache/shenyu/examples/apache/dubbo/service/xml/impl/'
+          assert base+'DubboTestServiceImpl.class' in xml.namelist()
+          print(inner, [x for x in xml.namelist() if x.startswith(base) and x.endswith('.class')])
+          PY
+      - name: Build integrated tests
+        shell: bash
+        run: |
+          exec bash .github/scripts/maven-with-retry.sh ./mvnw -B -ntp -T 1C clean install -Pit -Dmaven.test.skip=true \
+            -pl :${{ matrix.case }} -am -f ./shenyu-integrated-test/pom.xml
+      - name: Verify integrated test image
+        run: docker image inspect apache/${{ matrix.case }}:latest --format '{{.Id}}'
+      - name: Start docker compose
+        env:
+          INTEGRATION_CASE: ${{ matrix.case }}
+          EXAMPLE_PROJECTS: ${{ steps.examples.outputs.projects }}
+        run: |
+          flags=(-d)
+          if [[ -z "$EXAMPLE_PROJECTS" ]]; then
+            flags+=(--build --wait --wait-timeout 180)
+          fi
+          if ! docker compose -f "./shenyu-integrated-test/$INTEGRATION_CASE/docker-compose.yml" up "${flags[@]}"; then
+            docker compose -f ./shenyu-integrated-test/${{ matrix.case }}/docker-compose.yml ps --all || true
+            docker compose -f ./shenyu-integrated-test/${{ matrix.case }}/docker-compose.yml logs --no-color --tail=200 || true
+            exit 1
+          fi
+      - name: Wait for docker compose start up completely
+        run: bash ./shenyu-integrated-test/${{ matrix.case }}/script/healthcheck.sh
+      - name: Disk space info
+        run: |
+          df --human-readable
+      - name: Run test
+        id: test
+        shell: bash
+        run: |
+          exec bash .github/scripts/maven-with-retry.sh ./mvnw -B -ntp -T 1C test -Pit -DfailIfNoTests=true \
+            -f ./shenyu-integrated-test/${{ matrix.case }}/pom.xml
+        continue-on-error: true
+      - name: Retry combination tests after a transient gRPC bind conflict
+        id: retry-combination
+        if: steps.test.outcome == 'failure' && matrix.case == 'shenyu-integrated-test-combination'
+        shell: bash
+        run: |
+          compose_file="./shenyu-integrated-test/${{ matrix.case }}/docker-compose.yml"
+          if ! docker compose -f "$compose_file" logs shenyu-examples-grpc 2>&1 | grep -Fq 'bind(..) failed: Address already in use'; then
+            echo "No transient gRPC bind conflict was recorded; keeping the original test failure."
+            exit 1
+          fi
+
+          docker compose -f "$compose_file" restart shenyu-examples-grpc
+          for attempt in $(seq 1 30); do
+            if docker compose -f "$compose_file" logs shenyu-examples-grpc 2>&1 | grep -Fq 'Grpc server started successfully'; then
+              break
+            fi
+            sleep 2
+          done
+          if ! docker compose -f "$compose_file" logs shenyu-examples-grpc 2>&1 | grep -Fq 'Grpc server started successfully'; then
+            echo "The gRPC example did not start after restarting its container."
+            exit 1
+          fi
+
+          exec bash .github/scripts/maven-with-retry.sh ./mvnw -B -ntp -T 1C test -Pit -DfailIfNoTests=true \
+            -f ./shenyu-integrated-test/${{ matrix.case }}/pom.xml
+      - name: Check test result
+        if: always()
+        run: |
+          docker compose -f ./shenyu-integrated-test/${{ matrix.case }}/docker-compose.yml logs --tail="all"
+          if [[ ${{steps.test.outcome}} == "failure" && ${{steps.retry-combination.outcome}} != "success" ]]; then
+            echo "Test Failed"
+            exit 1
+          else
+            echo "Test Successful"
+            exit 0
+          fi
+      - name: Verify both original test cases ran
+        if: always() && matrix.case == 'shenyu-integrated-test-sdk-apache-dubbo'
+        run: |
+          git diff --exit-code -- shenyu-sdk ':(glob)**/*.java'
+          python3 - <<'PY'
+          import pathlib,xml.etree.ElementTree as ET
+          d=pathlib.Path('shenyu-integrated-test/shenyu-integrated-test-sdk-apache-dubbo/target/surefire-reports')
+          xml=ET.parse(next(d.glob('TEST-*ApacheDubboPluginTest.xml'))).getroot()
+          methods={t.get('name') for t in xml.findall('testcase')}
+          print('SDK Dubbo results',xml.attrib,methods)
+          assert int(xml.get('tests'))==2 and all(int(xml.get(k))==0 for k in ('failures','errors','skipped'))
+          assert {'testFindAll','testFindAllFallBck'}==methods
+          PY
+
+      - name: Verify all four HTTP cases ran
+        if: always() && matrix.case == 'shenyu-integrated-test-sdk-http'
+        run: |
+          git diff --exit-code -- shenyu-sdk ':(glob)**/*.java'
+          python3 - <<'PY'
+          import pathlib,xml.etree.ElementTree as ET
+          p=pathlib.Path('shenyu-integrated-test/shenyu-integrated-test-sdk-http/target/surefire-reports')
+          root=ET.parse(next(p.glob('TEST-*SdkHttpIntegratedTest.xml'))).getroot()
+          print('SDK HTTP results',root.attrib,sorted(n.get('name') for n in root.findall('testcase')))
+          assert int(root.get('tests'))==4 and all(int(root.get(k))==0 for k in ('failures','errors','skipped'))
+          PY
