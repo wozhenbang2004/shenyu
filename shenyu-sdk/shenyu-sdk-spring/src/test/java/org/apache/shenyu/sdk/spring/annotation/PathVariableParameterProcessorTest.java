@@ -126,6 +126,21 @@ public class PathVariableParameterProcessorTest {
         assertTrue(request.getUrl().contains("/a%5Cb"), "backslash value must be percent-encoded");
     }
 
+    @Test
+    public void replacesOnlyTheExactPathVariableName() {
+        final PathVariable path = mock(PathVariable.class);
+        when(path.value()).thenReturn("order.id");
+        final String url = "/items/{order.id}/{order_id}/{order.id}";
+        final ShenyuRequest request = newIdRequest();
+        request.setUrl(url);
+        processor.processArgument(request, path, "A B");
+        assertEquals("/items/A%20B/{order_id}/A%20B", request.getUrl());
+
+        request.setUrl(url);
+        processor.processArgument(request, path, Map.of("order.id", "A B"));
+        assertEquals("/items/A%20B/{order_id}/A%20B", request.getUrl());
+    }
+
     @ParameterizedTest
     @CsvSource({
         "a b?c#d%e, a%20b%3Fc%23d%25e",
