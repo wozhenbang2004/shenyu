@@ -25,6 +25,7 @@ import org.apache.shenyu.sdk.httpclient.HttpShenyuSdkClient;
 import org.apache.shenyu.sdk.okhttp.OkHttpShenyuSdkClient;
 import org.apache.shenyu.sdk.spring.EnableShenyuClients;
 import org.apache.shenyu.sdk.spring.ShenyuClient;
+import org.apache.shenyu.sdk.spring.annotation.CookieValueParameterProcessor;
 import org.apache.shenyu.sdk.spring.annotation.RequestHeaderParameterProcessor;
 import org.apache.shenyu.sdk.spring.support.SpringMvcContract;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -32,6 +33,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.MapPropertySource;
+import org.springframework.web.bind.annotation.CookieValue;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestHeader;
 
@@ -72,11 +74,12 @@ class ShenyuClientRequestHeaderTest {
             config.setProps(new Properties());
             sdkClient.init(config, List.of(), null);
             context.getBeanFactory().registerSingleton("shenyuSdkClient", sdkClient);
-            context.register(ClientConfiguration.class, SpringMvcContract.class, RequestHeaderParameterProcessor.class);
+            context.register(ClientConfiguration.class, SpringMvcContract.class, RequestHeaderParameterProcessor.class, CookieValueParameterProcessor.class);
             context.refresh();
             final HeaderClient client = context.getBean(HeaderClient.class);
             assertScalarHeaders(client, received);
             assertRepeatedHeaders(client, received);
+            assertOptionalCookies(client, received);
         } finally {
             server.stop(0);
         }
@@ -110,6 +113,17 @@ class ShenyuClientRequestHeaderTest {
         assertNull(received.get().get("X-Codes"));
     }
 
+    private static void assertOptionalCookies(final HeaderClient client, final AtomicReference<Headers> received) {
+        client.cookies(null, null);
+        assertNull(received.get().get("Cookie"));
+        client.cookies("", null);
+        assertEquals(List.of("locale="), received.get().get("Cookie"));
+        client.cookies("null", null);
+        assertEquals(List.of("locale=null"), received.get().get("Cookie"));
+        client.cookies(null, "us");
+        assertEquals(List.of("region=us"), received.get().get("Cookie"));
+    }
+
     @Configuration(proxyBeanMethods = false)
     @EnableShenyuClients(basePackageClasses = HeaderClient.class)
     static class ClientConfiguration {
@@ -122,6 +136,9 @@ class ShenyuClientRequestHeaderTest {
         void scalars(@RequestHeader("X-Tenant-Id") Long tenant, @RequestHeader("X-Active") boolean active,
                      @RequestHeader(name = "X-Day") DayOfWeek day, @RequestHeader(value = "X-Optional", required = false) Integer optional,
                      @RequestHeader(value = "X-Default", defaultValue = "25") Integer defaulted);
+
+        @GetMapping("/items")
+        void cookies(@CookieValue(value = "locale", required = false) String locale, @CookieValue(name = "region", defaultValue = "eu") String region);
 
         @GetMapping(value = "/items", headers = "X-Ids=static")
         void multiple(@RequestHeader("X-Ids") List<Integer> ids, @RequestHeader("X-Tags") String[] tags, @RequestHeader("X-Codes") int[] codes);
