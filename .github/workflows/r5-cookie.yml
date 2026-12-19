@@ -1,0 +1,58 @@
+name: Added lines on JDK 17 cookie bdbe8e12
+on:
+  push:
+    branches: [ci/r5-cookie-bdbe8e12]
+permissions:
+  contents: read
+
+env:
+  # Checkstyle 9.3 is the version used by maven-checkstyle-plugin 3.4.0 in the build.
+  CHECKSTYLE_VERSION: '9.3'
+  CHECKSTYLE_SHA256: 02ad3307e46059a7c4f8af6c5f61f477bc5fd910e56afb145c45904c95d213ac
+
+jobs:
+  added-lines:
+    if: github.repository == 'wozhenbang2004/shenyu'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: bdbe8e12ce752893dc9d52b2f7acd3d9b0e6ff30
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Confirm both revisions
+        run: |
+          git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = "bdbe8e12ce752893dc9d52b2f7acd3d9b0e6ff30"
+          test "$(git rev-parse HEAD^)" = "ba05d5adebae50432dd553c811720e97ab37f9d0"
+          git diff --name-only HEAD^ HEAD -- '*/src/main/*'
+          git diff --check HEAD^ HEAD
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Confirm JDK 17
+        run: |
+          "$JAVA_HOME/bin/java" -version
+          "$JAVA_HOME/bin/java" -XshowSettings:properties -version 2>&1 | grep 'java.specification.version = 17$'
+      - name: Test the added-line filter
+        run: python3 -B .github/scripts/test-check-new-code-quality.py
+      - name: Download Checkstyle
+        run: |
+          jar="${RUNNER_TEMP}/checkstyle-${CHECKSTYLE_VERSION}-all.jar"
+          curl -fsSL --retry 3 --retry-delay 5 -o "${jar}" \
+            "https://github.com/checkstyle/checkstyle/releases/download/checkstyle-${CHECKSTYLE_VERSION}/checkstyle-${CHECKSTYLE_VERSION}-all.jar"
+          echo "${CHECKSTYLE_SHA256}  ${jar}" | sha256sum --check --strict
+          echo "CHECKSTYLE_JAR=${jar}" >> "${GITHUB_ENV}"
+      - name: Report findings on added lines
+        env:
+          BASE_REF: ba05d5adebae50432dd553c811720e97ab37f9d0
+        run: |
+          python3 -B .github/scripts/check-new-code-quality.py \
+            --base "${BASE_REF}" \
+            --checkstyle-jar "${CHECKSTYLE_JAR}" \
+            --java "${JAVA_HOME}/bin/java" \
+            --mode advisory
+      - name: Require a clean result from the same filter
+        run: python3 -B .github/scripts/check-new-code-quality.py --base ba05d5adebae50432dd553c811720e97ab37f9d0 --checkstyle-jar "$CHECKSTYLE_JAR" --java "$JAVA_HOME/bin/java" --mode enforce
